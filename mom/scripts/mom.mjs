@@ -6,11 +6,14 @@ import { applyBatch, exportJournal, format, generation, loadGraph, openStore, re
 import { importJournal, saveRecords } from './records.mjs'
 import { search } from './graph.mjs'
 import { renderGraph, refreshGraph } from './render.mjs'
-import { history, listProjects } from './sessions.mjs'
+import { history, inbox, listProjects } from './sessions.mjs'
+import { automationStatus, context } from './context.mjs'
 import { sync } from './sync.mjs'
 
 const help = `MoM ${version} · Node.js 22.19+ · 全局选项 --repo <工作区>
   status                            项目、配置位置和同步进度
+  context <任务关键词>                 本轮精简上下文和上次检索后的共享更新
+  inbox [--limit n]                 读取自动收集的待提炼对话批次
   list [--kind 类型] [--offset n]    列出认知和常用的工作标签
   recall <目标> [--work 动作]        检索上下文和跨模块联动候选，可重复 --work
   trace <id> | impact <id>          追溯依据或反查下游影响，--depth n
@@ -58,7 +61,7 @@ function readInput(file) {
 }
 
 function status(db, project) {
-  return { version, format, generation: generation(db), ...project,
+  return { version, format, generation: generation(db), ...project, automation: automationStatus(db),
     records: db.prepare("SELECT json_extract(content,'$.state') AS state, COUNT(*) AS count FROM current GROUP BY state").all(),
     historyProcessed: db.prepare('SELECT COUNT(*) AS count FROM processed').get().count,
     scans: db.prepare('SELECT * FROM cursors').all().map(row => ({
@@ -77,7 +80,7 @@ function list(graph, options, limit) {
 
 const string = { type: 'string' }
 const allowed = {
-  status: [], list: ['kind', 'offset', 'limit', 'at'], recall: ['work', 'depth', 'limit', 'at'],
+  status: [], context: [], inbox: ['limit'], list: ['kind', 'offset', 'limit', 'at'], recall: ['work', 'depth', 'limit', 'at'],
   trace: ['depth', 'limit', 'at'], impact: ['depth', 'limit', 'at'], revisions: [], graph: ['at'],
   sessions: ['months', 'from', 'before', 'limit', 'overview', 'directory', 'projects'],
   sync: ['ref', 'prefix', 'limit', 'overview', 'watch', 'realign'],
@@ -95,21 +98,24 @@ async function main() {
   })
   if (values.help || !command || command === 'help') return help
   if (!Object.hasOwn(allowed, command)) throw new Error(help)
-  const takesArg = ['trace', 'impact', 'recall', 'revisions', 'export', 'import'].includes(command)
+  const takesArg = ['trace', 'impact', 'recall', 'revisions', 'export', 'import', 'context'].includes(command)
   if (rest.length || (takesArg ? !arg?.trim() : arg !== undefined)) throw new Error(help)
   for (const key of Object.keys(values)) {
     if (key === 'repo' || (key === 'work' && !values.work.length)) continue
     if (!allowed[command].includes(key)) throw new Error(`${command} 不支持 --${key}。`)
   }
   if (values.projects) return await listProjects({ directory: values.directory, ...windowFor(values) })
+  if (command === 'context' && process.env.MOM_DISABLE === '1') return { disabled: true }
   const project = projectAt(values.repo || process.cwd())
-  const defaults = { sessions: 8, sync: 60, list: 30, impact: 40 }
+  const defaults = { sessions: 8, sync: 60, list: 30, impact: 40, inbox: 3 }
   const limit = integer(values.limit, defaults[command] ?? 12, 1, 500)
   const depth = integer(values.depth, command === 'recall' ? 2 : 6, 1, 32)
   const db = openStore(project)
   try {
     switch (command) {
       case 'status': return status(db, project)
+      case 'context': return context(db, project, arg, process.env.CODEX_THREAD_ID)
+      case 'inbox': return await inbox(db, project, limit)
       case 'graph': return renderGraph(db, project, values.at === undefined ? null : date(values.at).toISOString())
       case 'sync': return sync(db, project, { ...values, limit, prefix: values.prefix ?? '' })
       case 'sessions': return await history(db, project, { ...values, limit, ...windowFor(values) })

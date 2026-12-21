@@ -6,7 +6,9 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `status` | 查看仓库、工作区、项目数据目录、profile 路径、generation 和同步位置 |
+| `status` | 查看仓库、工作区、项目数据目录、profile 路径、generation、同步位置和 automation 中的待提炼数与最近 Hook 时间 |
+| `context "目标和动作"` | 给出限长的本轮认知、适用性和上次检索以来的修订提示。在 Codex 线程内记住本轮线索，供短追问使用 |
+| `inbox --limit 3` | 补读本项目待提炼的轮次。按[自动接入](automation.md)使用返回的 token 和 base 确认这一批 |
 | `list --kind problem --offset 0 --limit 30` | 查问题和已有工作标签。省略 kind 可查全部 |
 | `recall "新功能或工单" --work "核对数量" --work "读取库存"` | 关键词找入口，按图展开并给出其他相同工作标签的候选。标签使用已有的动宾短语，可重复传入。`counterexamples` 补充匹配关键词或动作、尚未在路径中出现的反例 |
 | `trace <id>` · `impact <id>` | 查前提或反查下游。`path` 是一条可达路径，`reverse` 表示逆向遍历，`changed` 表示关联目标已有新修订。`truncated` 时可提高 `--depth` 和 `--limit` 或从边界继续 |

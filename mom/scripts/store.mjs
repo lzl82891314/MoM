@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { digest } from './project.mjs'
 
 export const format = 1
-export const version = '0.3.0'
+export const version = '0.4.0'
 
 export function transaction(db, operation) {
   db.exec('BEGIN IMMEDIATE')
@@ -18,10 +18,10 @@ export function transaction(db, operation) {
   }
 }
 
-export function openStore(project) {
+export function openStore(project, { hook = false } = {}) {
   mkdirSync(project.data, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(project.data, 'memory.sqlite'))
-  db.exec('PRAGMA busy_timeout = 10000')
+  db.exec(hook ? 'PRAGMA busy_timeout = 500' : 'PRAGMA busy_timeout = 10000')
   const schema = db.prepare('PRAGMA user_version').get().user_version
   if (schema > format) throw new Error('记忆库版本较新，请升级 MoM。')
   db.exec('PRAGMA journal_mode = WAL')
@@ -39,7 +39,20 @@ export function openStore(project) {
     CREATE TABLE IF NOT EXISTS cursors (track TEXT PRIMARY KEY, state TEXT NOT NULL);
     PRAGMA user_version = ${format};
   `))
-  db.exec('CREATE TABLE IF NOT EXISTS session_index (file TEXT PRIMARY KEY, stamp TEXT, items TEXT)')
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS session_index (file TEXT PRIMARY KEY, stamp TEXT, items TEXT);
+    CREATE TABLE IF NOT EXISTS auto_activity (event TEXT PRIMARY KEY, seen INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS auto_sessions (
+      session TEXT PRIMARY KEY, generation INTEGER NOT NULL, focus TEXT NOT NULL,
+      seen INTEGER NOT NULL, checkpoint INTEGER NOT NULL, bytes INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS auto_turns (
+      session TEXT NOT NULL, turn TEXT NOT NULL, ticket TEXT UNIQUE NOT NULL,
+      transcript TEXT, stage TEXT NOT NULL, priority INTEGER NOT NULL, started INTEGER NOT NULL,
+      PRIMARY KEY (session, turn)
+    );
+    CREATE INDEX IF NOT EXISTS auto_pending ON auto_turns(stage, priority DESC, started);
+  `)
   return db
 }
 
@@ -79,10 +92,11 @@ export function applyBatch(db, token, input, base, save) {
       if (batch.result !== fingerprint) throw new Error('该批次已由另一次写入处理，请重新读取。')
       return { alreadyProcessed: true }
     }
-    if (base !== undefined && generation(db) !== base) {
+    const work = batch && JSON.parse(batch.work)
+    const expected = base ?? work?.base
+    if (expected !== undefined && generation(db) !== expected) {
       throw new Error('认知已更新，请重新检查依赖后再写入。')
     }
-    const work = batch && JSON.parse(batch.work)
     if (work?.track && position(db, work.track) !== work.before) {
       throw new Error('产品扫描进度已发生变化，请重新执行 sync。')
     }
@@ -90,6 +104,13 @@ export function applyBatch(db, token, input, base, save) {
       const add = db.prepare('INSERT OR IGNORE INTO processed VALUES (?)')
       for (const event of work.events) {
         if (!add.run(event).changes) throw new Error('会话批次重叠，请重新读取。')
+      }
+    }
+    if (work?.turns) {
+      const finish = db.prepare(`UPDATE auto_turns SET stage = 'done', transcript = NULL
+        WHERE ticket = ? AND stage IN ('open', 'ready')`)
+      for (const ticket of work.turns) {
+        if (!finish.run(ticket).changes) throw new Error('对话已由其他会话处理，请重新读取待提炼批次。')
       }
     }
     const saved = save()

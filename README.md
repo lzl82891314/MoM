@@ -23,9 +23,22 @@ mkdir -p ~/.codex/skills
 ln -s "$PWD/mom" ~/.codex/skills/mom
 ```
 
-若使用自定义 Codex 目录，选用对应的 skills 路径。已有同名技能时先确认来源。打开新会话，在目标工程中直接提问。
+若使用自定义 Codex 目录，选用对应的 skills 路径。已有同名技能时先确认来源。
 
-- `$mom 设计批量调拨前，先找出哪些其他功能在做类似的工作。`
+## 让每个会话自动使用记忆
+
+在 MoM 仓库根目录执行一次安装命令。
+
+```sh
+node mom/scripts/setup.mjs install
+```
+
+在桌面版 **设置 → Hooks** 或 CLI 的 `/hooks` 审阅并信任五个 MoM 事件。新开或重新加载本机的 Codex 会话，直接描述任务即可。全局指令也会引导缺少 Hook 上下文的 Agent 主动检索。[接入、暂停和排查](mom/references/automation.md)
+
+例如在一个会话中说“帮我设计批量调拨”。另一个会话查到“月末盘点慢在核对库存”并写入证据后，第一个会话再说“继续”，就能查到相关变化，评估两边能否一起改进。新项目从空库起步。明确纠正优先处理，中断的轮次交给后续任务补读。
+
+`node mom/scripts/setup.mjs status` 查看注册情况。`node mom/scripts/setup.mjs remove` 移除自动接入。单轮可说“跳过记忆”。要查看或管理记忆，仍可直接使用 `$mom`。
+
 - `$mom 回顾本项目最近两个月的 Codex 会话，提取我反复纠正的决定，说明覆盖范围。`
 - `$mom 查看集成分支上的变化，整理哪些新限制会影响正在做的功能。`
 - `$mom 如果改掉资源身份规则，会影响哪些消费者？画出依据。`
@@ -48,6 +61,6 @@ node --disable-warning=ExperimentalWarning "$env:USERPROFILE/.codex/skills/mom/s
 - Skill 指导当前 Agent 阅读证据、提出可证伪的联动假设、回应纠正、记录决定。命令行工具负责项目路由、批次、检索、图遍历、版本和事务。它由任务触发，使用本地可见的 Git 引用。
 - `sessions` 读取当前仓库对应的 Codex 用户会话事件，支持普通、归档和 Zstandard 压缩文件。`sessions --projects` 可按时间窗列出所有匹配的项目，再逐个回看。`sync` 给出指定提交的文件清单和后续变化。两者均由 Agent 完成语义判断后确认批次。扫描计数只说明找到多少材料。
 - 个人数据默认保存在 `~/.mom/projects/<项目标识>/memory.sqlite`。可通过 `MOM_HOME` 指定工程外的数据目录。相同远端仓库的工作区共享认知。未配置远端时按本地工作区区分。`status` 返回目录和实际版本。
-- 对现有技能，在其任务入口加入一段约定即可联动。例如“确定工作区后读取同级 mom/SKILL.md，在判断前恢复上下文，阶段结束时按本技能授权记录事实与纠正”。在项目数据目录创建可选的 `profile.md`，列出集成分支、领域名词和工作约定。个人配置与记忆无需提交到本仓库。
+- 领域技能可以声明哪些阶段只读、何时核对结果和记录证据。多个技能参与同一任务时共用本轮批次。在项目数据目录创建可选的 `profile.md`，列出集成分支、领域名词和工作约定。个人配置与记忆保存在本机。
 
 [操作与数据格式](mom/references/commands.md) · [历史与源码提炼](mom/references/discovery.md) · [接入其他技能](mom/references/workflows.md) · [设计与演进](docs/design.md) · [MIT 许可](LICENSE)

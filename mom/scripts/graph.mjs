@@ -12,21 +12,106 @@ function words(text) {
   return terms
 }
 
-function ranked(graph, query) {
+const conversational = new Set(['帮我', '现在', '一个', '这个', '那个', '进行', '一下', '请问', '如何', '继续', '可以',
+  '是否', '每个', '我们', '还是', '应该', '需要', '使用', '问题', '功能', '当前', '修复', '实现', 'the', 'and', 'fix', 'please'])
+
+function promptTerms(query, graph) {
   const terms = words(query)
+  const tokens = [...segmenter.segment(query.toLowerCase())]
+  for (let index = 1; index < tokens.length; index++) {
+    const first = tokens[index - 1].segment
+    const second = tokens[index].segment
+    if (/^\p{Script=Han}{2}$/u.test(first + second)) terms.add(first + second)
+  }
+  for (const term of conversational) terms.delete(term)
+  // Prefer distinguishing terms over a feature name shared by dozens of records.
+  const labels = [...graph.values()].map(node => [node.title, ...node.work].join(' ').toLowerCase())
+  const weights = new Map()
+  for (const term of terms) {
+    const count = labels.filter(label => label.includes(term)).length
+    weights.set(term, Math.log(1 + (1 + graph.size) / (count + 1)))
+  }
+  return weights
+}
+
+function ranked(graph, query, automatic = false) {
+  const terms = automatic ? promptTerms(query, graph) : new Map([...words(query)].map(term => [term, 1]))
   const matches = []
   for (const node of graph.values()) {
-    if (node.state === 'retired') continue
+    if (!automatic && node.state === 'retired') continue
     const label = [node.title, node.id, ...node.work].join(' ').toLowerCase()
-    const description = [node.claim, node.why, node.scope, node.source].join(' ').toLowerCase()
-    let score = node.id === query ? 100 : 0
-    for (const term of terms) {
-      if (label.includes(term)) score += 4
-      else if (description.includes(term)) score++
+    const description = [node.claim, node.why, node.scope].join(' ').toLowerCase()
+    const source = node.source.toLowerCase()
+    let score = node.id === query || (automatic && terms.has(node.id.toLowerCase())) ? 100 : 0
+    for (const [term, weight] of terms) {
+      if (label.includes(term)) score += 4 * weight
+      else if (description.includes(term)) score += weight
+      else if (source.includes(term) && (!automatic || /[a-z]+-\d+/.test(term))) score++
     }
     if (score) matches.push({ node, score })
   }
   return matches.sort((a, b) => b.score - a.score || b.node.recorded.localeCompare(a.node.recorded))
+}
+
+// Consult prior hits even on short follow-ups. Losing a premise or retiring a
+// previous hit must be visible even though it is no longer a normal search root.
+export function automaticRecall(graph, project, query, focus, changes) {
+  const edges = edgesOf(graph)
+  const check = assessment(graph, project, edges)
+  const result = new Map()
+  function add(node, reason) {
+    if (!node || result.size >= 12 || result.has(node.id)) return
+    result.set(node.id, { node, reason, assessment: check(node) })
+  }
+  const prior = focus.map(([id]) => graph.get(id)).filter(Boolean)
+  const matches = ranked(graph, query, true)
+  const hits = matches.filter(match => !inactive.has(match.node.state)).slice(0, 3).map(match => match.node)
+  const roots = hits.length ? hits : prior.slice(0, 5)
+  const relevant = new Set([...prior, ...roots].flatMap(node => [node.id, ...edges.get(node.id).map(edge => edge.to)]))
+  const work = new Set(roots.flatMap(node => node.work))
+  const ongoing = new Set([...work, ...prior.flatMap(node => node.work)])
+  const updated = changes.filter(node => relevant.has(node.id) || node.work.some(value => ongoing.has(value)))
+  const revised = focus.filter(([id, rev]) => graph.get(id)?.rev !== rev)
+  add(hits[0], revised.some(([id]) => id === hits[0]?.id) ? '先前引用已修订' : '本轮命中')
+  for (const [id] of revised) add(graph.get(id), '先前引用已修订')
+  for (const node of updated.slice(0, 2)) add(node, '共享库更新')
+  for (const node of roots) {
+    const reason = hits.length ? '本轮命中' : '上轮线索'
+    add(node, inactive.has(node.state) ? '旧结论，仅供核对' : reason)
+    for (const edge of edges.get(node.id)) {
+      if (edge.type === 'conflicts' || edge.changed) add(graph.get(edge.to), edge.changed ? '关联已修订' : '冲突')
+    }
+  }
+  const neighbours = roots.flatMap(node => edges.get(node.id)).filter(edge => !result.has(edge.to))
+  const downstream = neighbours.filter(edge => follow(edge, 'impact') && !inactive.has(graph.get(edge.to).state))
+  const consumer = downstream.find(edge => edge.type === 'consumes' && graph.get(edge.to).kind === 'workflow')
+  if (consumer) add(graph.get(consumer.to), '下游消费方')
+  for (const edge of neighbours) {
+    const target = graph.get(edge.to)
+    if (edge.type === 'related' && target.kind === 'problem') add(target, '关联问题，核对时效')
+  }
+  for (const { node, score } of matches) {
+    if (score < matches[0].score * 0.75) break
+    if (inactive.has(node.state)) add(node, '历史或反例，不能直接采用')
+  }
+  const related = [...graph.values()].filter(node => !result.has(node.id) && !inactive.has(node.state) &&
+    ['problem', 'hypothesis', 'workflow'].includes(node.kind))
+    .map(node => ({ node, overlap: node.work.filter(value => work.has(value)).length }))
+    .sort((a, b) => b.overlap - a.overlap)[0]
+  if (related?.overlap) add(related.node, '动作相同，核实联动')
+  if (!consumer && downstream.length) add(graph.get(downstream[0].to), '反查影响')
+  for (const node of roots) {
+    for (const edge of edges.get(node.id)) {
+      if (follow(edge, 'trace')) add(graph.get(edge.to), '依据或约束')
+    }
+  }
+  if (!roots.length) {
+    for (const node of graph.values()) {
+      if (result.size >= 2) break
+      if (node.state === 'active' && ['principle', 'preference'].includes(node.kind)) add(node, '工程约定')
+    }
+  }
+  return [...result.values()]
 }
 
 function edgesOf(graph) {

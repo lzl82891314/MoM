@@ -1,12 +1,12 @@
 import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { createZstdDecompress } from 'node:zlib'
 import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
 import { PassThrough } from 'node:stream'
 import { digest, localPath, remoteKey } from './project.mjs'
-import { offer } from './store.mjs'
+import { generation, offer } from './store.mjs'
 
 function* walk(folder) {
   if (!existsSync(folder)) return
@@ -19,7 +19,15 @@ function* walk(folder) {
 
 const sensitive = /password|authorization|bearer |cookie|api[-_ ]?key|密码|凭据|口令|私钥|令牌|token\b|secret|BEGIN .*PRIVATE KEY/i
 
-function clean(value) {
+export const skipMemory = /(?:跳过|禁用|关闭|忽略|别用|不用|(?:不要|不|别)(?:用|使用|读取|调用|查|走|加载))\s*\$?(?:MoM|工程记忆|记忆)|\b(?:skip|disable|ignore|do not use) (?:mom|memory)\b/i
+const excludeFromHistory = /(?:不要|禁止|别|不)(?:保存|记录|更新|写入|修改|改|写)\s*(?:任何)?(?:记忆|工程记忆|MoM)|不要记住|\bdo not (?:save|remember)\b/i
+const readOnly = /只读|(?:只|仅)(?:做|需)?(?:分析|查看|给(?:我)?结论|看结论)|先不要实现|(?:不要|禁止|别|不)(?:修改|改|写)\s*(?:任何)?文件|(?:打开|查看|审计|显示|生成).{0,12}(?:记忆图谱|认知图谱)|\bread[ -]only\b/i
+
+export function noLearning(prompt) {
+  return excludeFromHistory.test(prompt) || readOnly.test(prompt)
+}
+
+export function clean(value) {
   return value.replace(/<skill>[\s\S]*?<\/skill>/gi, '')
     .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, '')
     .replace(/<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gi, '')
@@ -81,7 +89,7 @@ async function parse(file, project) {
       const msg = message(event)
       if (typeof msg?.value !== 'string' || !Number.isFinite(Date.parse(event.timestamp))) continue
       const value = clean(msg.value)
-      if (!value || /^# AGENTS\.md instructions|^<subagent_notification>/.test(value)) continue
+      if (!value || /^# AGENTS\.md instructions|^<subagent_notification>|^\[MoM:finish\]/.test(value)) continue
       const time = new Date(event.timestamp).getTime()
       if (!project) {
         rows.push({ time, user: !!msg.user, turn: p.turn_id })
@@ -108,12 +116,19 @@ function excerpt(row, length) {
   return { line: row.line, time: new Date(row.time).toISOString(), text }
 }
 
-function pairs(rows) {
+function pairs(rows, automatic = false) {
   const turns = []
+  const excluded = new Set(rows.filter(row => row.user && row.turn && row.value &&
+    (skipMemory.test(row.value) || excludeFromHistory.test(row.value))).map(row => row.turn))
   let previous
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]
     if (!row.user) continue
+    const skip = row.turn ? excluded.has(row.turn) : skipMemory.test(row.value) || excludeFromHistory.test(row.value)
+    if (skip || (automatic && readOnly.test(row.value))) {
+      previous = undefined
+      continue
+    }
     const reply = rows[i + 1]
     const answer = reply && !reply.user && (!row.turn || reply.turn === row.turn) ? reply : null
     turns.push({ question: row, answer, previous })
@@ -122,19 +137,82 @@ function pairs(rows) {
   return turns
 }
 
+function material(meta, key, pair, includeAnswer) {
+  return { key, session: meta.id, branch: meta.git?.branch, commit: meta.git?.commit_hash,
+    question: excerpt(pair.question, 1000), answer: includeAnswer ? excerpt(pair.answer, 700) : undefined,
+    context: excerpt(pair.previous, 240) }
+}
+
+// Only resolve a Codex rollout. A session can move or be compressed after its last hook.
+function rollout(row, root) {
+  const folders = ['sessions', 'archived_sessions'].map(name => join(root, name))
+  const file = row.transcript
+  if (file && folders.some(folder => localPath(file).startsWith(localPath(folder) + sep)) &&
+      /^rollout-.*\.jsonl(?:\.zst)?$/.test(basename(file)) && existsSync(file)) return file
+  for (const folder of folders) {
+    for (const candidate of walk(folder)) {
+      if (basename(candidate).includes(row.session)) return candidate
+    }
+  }
+}
+
+export async function inbox(db, project, limit) {
+  const root = process.env.CODEX_HOME || join(homedir(), '.codex')
+  const base = generation(db)
+  const ready = db.prepare(`SELECT * FROM auto_turns WHERE stage = 'ready' AND started <= ?
+    ORDER BY priority DESC, started LIMIT ?`).all(Date.now(), limit + 8)
+  // A missing or moving transcript should not permanently occupy the front of the queue.
+  const defer = db.prepare("UPDATE auto_turns SET started = ? WHERE ticket = ? AND stage = 'ready'")
+  const processed = db.prepare('SELECT 1 FROM processed WHERE event = ?')
+  const loaded = new Map()
+  const skipped = []
+  const items = []
+  const tickets = []
+  const events = new Set()
+  for (const row of ready) {
+    if (tickets.length >= limit) break
+    let session
+    try {
+      if (!loaded.has(row.session)) {
+        const file = rollout(row, root)
+        loaded.set(row.session, file ? await parse(file, project) : null)
+      }
+      session = loaded.get(row.session)
+    } catch {
+      loaded.set(row.session, null)
+    }
+    const turns = session?.meta.id === row.session
+      ? pairs(session.rows, true).filter(pair => pair.question.turn === row.turn) : []
+    if (!turns.length) {
+      defer.run(Date.now() + 60 * 60000, row.ticket)
+      skipped.push({ session: row.session, turn: row.turn })
+      continue
+    }
+    tickets.push(row.ticket)
+    for (const pair of turns) {
+      const key = digest(pair.question.id + (pair.answer?.id ?? ''))
+      if (events.has(key) || processed.get(key)) continue
+      events.add(key)
+      items.push({ turn: row.turn, ...material(session.meta, key, pair, true) })
+    }
+  }
+  const token = tickets.length ? offer(db, { base, turns: tickets, events: [...events] }) : undefined
+  return { base, token, items, skipped }
+}
+
 // Index only message fingerprints and times. Fetch text again for the selected batch.
 function indexFor(db, project) {
   const read = db.prepare('SELECT items FROM session_index WHERE file = ? AND stamp = ?')
   const write = db.prepare('INSERT OR REPLACE INTO session_index VALUES (?,?,?)')
   return async file => {
     const stat = statSync(file)
-    const stamp = `v2:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`
+    const stamp = `v3:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`
     const key = digest(file + localPath(project.folder))
     const cached = read.get(key, stamp)
     if (cached) return JSON.parse(cached.items)
     const result = await parse(file, project)
-    const items = result && { invalid: result.invalid, pairs: pairs(result.rows).map(({ question, answer }) => ({
-      q: question.id, start: question.time, a: answer?.id, end: answer?.time,
+    const items = result && { invalid: result.invalid, session: result.meta.id, pairs: pairs(result.rows).map(({ question, answer }) => ({
+      q: question.id, start: question.time, a: answer?.id, end: answer?.time, turn: question.turn,
     })) }
     if (!items?.invalid) write.run(key, stamp, JSON.stringify(items))
     return items
@@ -184,7 +262,8 @@ export async function listProjects({ start, end, directory }) {
 
 export async function history(db, project, { start, end, limit, overview, directory }) {
   const processed = db.prepare('SELECT 1 FROM processed WHERE event = ?')
-  const counts = { scanned: 0, matched: 0, pending: 0, processed: 0, malformed: 0 }
+  const tracked = db.prepare('SELECT stage FROM auto_turns WHERE session = ? AND turn = ?')
+  const counts = { scanned: 0, matched: 0, pending: 0, processed: 0, inProgress: 0, malformed: 0 }
   const seen = new Set()
   const skipped = []
   const pending = []
@@ -197,7 +276,15 @@ export async function history(db, project, { start, end, limit, overview, direct
       const key = digest(turn.q + (answer ?? ''))
       if (seen.has(key)) continue
       seen.add(key)
-      if (processed.get(key)) { counts.processed++; continue }
+      const stage = turn.turn && tracked.get(result.session, turn.turn)?.stage
+      if (stage === 'open') {
+        counts.inProgress++
+        continue
+      }
+      if (processed.get(key) || stage === 'done') {
+        counts.processed++
+        continue
+      }
       counts.pending++
       if (overview) continue
       pending.push({ file, key, question: turn.q, answer, time: turn.start })
@@ -214,9 +301,7 @@ export async function history(db, project, { start, end, limit, overview, direct
     const { rows, meta } = loaded.get(turn.file)
     const pair = pairs(rows).find(entry => entry.question.id === turn.question)
     if (!pair || (turn.answer && pair.answer?.id !== turn.answer)) throw new Error('会话内容已变化，请重新读取。')
-    items.push({ key: turn.key, session: meta.id, branch: meta.git?.branch, commit: meta.git?.commit_hash,
-      question: excerpt(pair.question, 1000), answer: turn.answer ? excerpt(pair.answer, 700) : undefined,
-      context: excerpt(pair.previous, 240) })
+    items.push(material(meta, turn.key, pair, turn.answer))
   }
   const token = offer(db, { events: items.map(item => item.key) })
   return { ...summary, token, items }
