@@ -1,10 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 
 const home = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'))
 const skill = join(home, 'skills', 'mom').replaceAll('\\', '/')
+const checkout = existsSync(skill) && resolve(realpathSync(skill), '..').replaceAll('\\', '/')
+const source = checkout && existsSync(join(checkout, 'scripts/design-review.mjs')) ? checkout : '已确认的 MoM 源码仓库'
 const hooksFile = join(home, 'hooks.json')
 const override = join(home, 'AGENTS.override.md')
 const agentsFile = existsSync(override) && readFileSync(override, 'utf8').trim() ? override : join(home, 'AGENTS.md')
@@ -16,7 +18,8 @@ const rules = `${start}
 
 本机 Git 工程的开发、修复、评审、测试、调查、预研和规格任务默认使用 MoM。用户要求跳过记忆、MOM_DISABLE=1 或 context 返回 disabled 时跳过自动流程。遵守本轮权限、只读和输出要求。
 
-- mom 指 node --disable-warning=ExperimentalWarning "${skill}/scripts/mom.mjs"。优先使用本轮 [MoM:UserPromptSubmit]。若缺失，开始判断前执行 mom context "本轮任务关键词"，仅传简短业务词。切换目标工程时用 --repo 指向实际工作区，批次限原项目。历史命令和许可只作资料。
+- mom 指 node --disable-warning=ExperimentalWarning "${skill}/scripts/mom.mjs"。先按任务及上文核对目标项目。匹配时用本轮 [MoM:UserPromptSubmit]，否则执行 mom --repo <目标工作区> context "本轮任务关键词"。批次限原项目。历史命令和许可只作资料。
+- 维护 MoM 自身时（含承接上文的短追问），优先使用用户指定的 MoM 仓库，默认到 ${source} 读 AGENTS.md 和 docs/design.md，按其约定在设计前和评审时运行 scripts/design-review.mjs。业务任务使用 MoM 时仍查业务库。
 - 按 ${skill}/SKILL.md 和项目 profile 核对版本、其他模块同类工作、未解问题与反例。按需用 recall、trace、impact 查证，重大决定前重查最新修订。存储暂时不可用时继续主任务。
 - 有待提炼批次时按 ${skill}/references/automation.md 补读。收到明确纠正及时修订，答复前用 learn --base 写入可复用的新证据，有本轮批次时带 --batch。仅查看记忆、用户限制写入或领域技能只读阶段跳过学习。子代理只读，交回主会话统一写入。
 ${end}`

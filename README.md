@@ -63,4 +63,15 @@ node --disable-warning=ExperimentalWarning "$env:USERPROFILE/.codex/skills/mom/s
 - 个人数据默认保存在 `~/.mom/projects/<项目标识>/memory.sqlite`。可通过 `MOM_HOME` 指定工程外的数据目录。相同远端仓库的工作区共享认知。未配置远端时按本地工作区区分。`status` 返回目录和实际版本。
 - 领域技能可以声明哪些阶段只读、何时核对结果和记录证据。多个技能参与同一任务时共用本轮批次。在项目数据目录创建可选的 `profile.md`，列出集成分支、领域名词和工作约定。个人配置与记忆保存在本机。
 
+## 维护 MoM 自身
+
+在 MoM 仓库直接描述要做的改动。Agent 先按任务查历史决定和反例，方案定下后按 Git 差异复核。即使没有原会话、个人数据库或 Codex，仍可在仓库根目录使用以下命令。
+
+```sh
+node scripts/design-review.mjs "优化检索"
+node scripts/design-review.mjs --check --staged
+```
+
+例如检索优化会带出 D6 和场景 S1、S2。评审时要确认能在共用方案出现之前找到工作交集，也能在反例出现时排除错误联想。审查表与改动一起提交，决定包含选择理由和重议条件。[维护步骤](AGENTS.md) · [审查记录](docs/reviews/0.5.0-design-review.md)
+
 [操作与数据格式](mom/references/commands.md) · [历史与源码提炼](mom/references/discovery.md) · [接入其他技能](mom/references/workflows.md) · [设计与演进](docs/design.md) · [MIT 许可](LICENSE)

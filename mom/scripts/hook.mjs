@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { changeReview } from './change-review.mjs'
 import { context, pendingCount } from './context.mjs'
 import { digest, projectAt } from './project.mjs'
 import { noLearning, skipMemory } from './sessions.mjs'
@@ -40,6 +41,7 @@ function begin(db, event, base) {
 function cancelPending(db, session, turn) {
   db.prepare(`DELETE FROM auto_turns WHERE session = ? AND turn = ? AND stage IN ('open', 'ready')`)
     .run(session, turn)
+  releaseDesignBase(db, session, turn)
 }
 
 function start(db, project, event) {
@@ -64,6 +66,11 @@ function start(db, project, event) {
     return inject(name, lines.join('\n'))
   }
   const batch = begin(db, event, data.generation)
+  if (isSource(project)) {
+    lines.push(designContext(db, project, event, batch))
+  } else if (/\bmom\b/i.test(prompt)) {
+    lines.push('若任务实际在维护 MoM，请在目标 MoM 源码仓库按其 AGENTS.md 审查，用 --repo 重查。本批次限原工程。')
+  }
   if (batch && data.pending) {
     lines.push('工程任务允许写入时先按 references/automation.md 用 mom inbox 补读一批，单独确认。版本变化后重查依据，带最新 --base 写本轮。')
   }
@@ -76,6 +83,48 @@ function start(db, project, event) {
 
 function fileSize(path) {
   try { return statSync(path).size } catch { return 0 }
+}
+
+function isSource(project) {
+  return existsSync(join(project.folder, 'scripts/design-review.mjs')) && existsSync(join(project.folder, 'mom/SKILL.md'))
+}
+
+function designContext(db, project, event, batch) {
+  const instruction = '按 MoM 仓库 AGENTS.md 核对设计决定、反例和允许改变的理由。交付或评审前运行 node scripts/design-review.mjs --check 对照实际差异。'
+  try {
+    const report = changeReview(project.folder, { goal: event.prompt })
+    // Only attribute a complete diff to this turn if it started from a clean checkout.
+    if (batch && !report.paths.length) {
+      db.exec('CREATE TABLE IF NOT EXISTS design_turns (session TEXT PRIMARY KEY, turn TEXT, base TEXT)')
+      db.prepare(`INSERT INTO design_turns VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET
+        turn = excluded.turn, base = excluded.base WHERE turn != excluded.turn`)
+        .run(event.session_id, event.turn_id, report.base)
+    }
+    return `${instruction} 本轮候选编号 ${Object.keys(report.candidates).join(' ')}。起点 ${report.base}。`
+  } catch {
+    return instruction + ' 自动定位失败，请直接核对 docs/design.md 和 Git 差异。'
+  }
+}
+
+function releaseDesignBase(db, session, turn = null) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='design_turns'").get()) return
+  return db.prepare('DELETE FROM design_turns WHERE session = ? AND (? IS NULL OR turn = ?) RETURNING base')
+    .get(session, turn, turn)?.base
+}
+
+function reviewAtStop(db, project, event) {
+  if (!event.turn_id || event.stop_hook_active) return
+  const base = releaseDesignBase(db, event.session_id, event.turn_id)
+  if (!base) return
+  try {
+    const report = changeReview(project.folder, { ref: base })
+    if (report.errors.length || report.missing.length) {
+      const missing = report.missing.length ? `缺少 ${report.missing.join(' ')}。` : ''
+      return `MoM 设计审查有缺项。${missing}请核对 node scripts/design-review.mjs --check --ref ${base} 的结果。`
+    }
+  } catch {
+    return 'MoM 自动审查无法读取基线或差异，请直接核对 docs/design.md 和本轮变更。'
+  }
 }
 
 function stop(db, event) {
@@ -114,10 +163,16 @@ function handle(event) {
       return {}
     }
     let result = {}
-    if (name === 'SessionEnd') queueOpen(db, event.session_id, event.transcript_path ?? null)
-    else if (name === 'Stop') result = transaction(db, () => stop(db, event))
-    else if (['SessionStart', 'SubagentStart', 'UserPromptSubmit'].includes(name)) result = start(db, project, event)
-    else return {}
+    if (name === 'SessionEnd') {
+      queueOpen(db, event.session_id, event.transcript_path ?? null)
+      releaseDesignBase(db, event.session_id)
+    } else if (name === 'Stop') {
+      result = transaction(db, () => stop(db, event))
+      const warning = reviewAtStop(db, project, event)
+      if (warning) result.systemMessage = warning
+    } else if (['SessionStart', 'SubagentStart', 'UserPromptSubmit'].includes(name)) {
+      result = start(db, project, event)
+    } else return {}
     db.prepare('INSERT OR REPLACE INTO auto_activity VALUES (?, ?)').run(name, Date.now())
     return result
   } finally { db.close() }
