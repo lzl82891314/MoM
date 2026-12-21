@@ -1,0 +1,185 @@
+const inspector = $('inspector')
+let noticeTimer
+
+async function copy(text, message) {
+  try {
+    await navigator.clipboard.writeText(text)
+    $('notice').textContent = message
+    $('notice').hidden = false
+    clearTimeout(noticeTimer)
+    noticeTimer = setTimeout(() => { $('notice').hidden = true }, 2600)
+  } catch {
+    window.prompt('复制以下内容', text)
+  }
+}
+
+function field(parent, label, value) {
+  if (!value) return
+  const section = el('div', 'field')
+  section.append(el('h3', '', label), el('p', '', value))
+  parent.append(section)
+}
+
+function conditions(parent, node) {
+  if (!node.needs.length) return
+  const group = el('div', 'field')
+  group.append(el('h3', '', node.needs.length > 1 ? '成立前提 · 满足任一组' : '成立前提'))
+  node.needs.forEach((ids, index) => {
+    const summary = ids.map(id => `${id} @r${node.basis[id]}`).join(' 且 ')
+    const row = el('p', 'condition', summary)
+    if (node.needs.length > 1) row.prepend(el('b', '', `第 ${index + 1} 组　`))
+    group.append(row)
+  })
+  parent.append(group)
+}
+
+function facts(parent, node) {
+  field(parent, '认知内容', node.claim)
+  field(parent, '判断理由', node.why)
+  field(parent, '适用范围', node.scope)
+  field(parent, '如何核实', node.check)
+  field(parent, '来源 · ' + levels[node.level], node.source)
+  field(parent, '生效提交', node.since)
+  field(parent, '失效提交', node.until)
+  conditions(parent, node)
+  if (node.work.length) {
+    const tags = el('div', 'tags')
+    for (const work of node.work) tags.append(button(work, () => searchWork(work)))
+    parent.append(tags)
+  }
+}
+
+function historyPanel(parent, node, revision) {
+  for (const item of [node, ...node.history.slice().reverse()]) {
+    const block = el('details', 'revision')
+    block.open = item.rev === (revision ?? node.rev)
+    const summary = el('summary')
+    summary.append(el('b', '', 'r' + item.rev), el('span', '', time(item.recorded)), el('span', '', states[item.state]))
+    block.append(summary, el('h4', '', item.title))
+    field(block, '修订说明', item.reason ?? '初次收录')
+    facts(block, item)
+    for (const link of item.links) {
+      field(block, `${types[link.type]} · ${link.to} @r${item.basis[link.to]}`, link.why)
+    }
+    parent.append(block)
+    if (revision === item.rev) requestAnimationFrame(() => { parent.scrollTop = block.offsetTop - 10 })
+  }
+}
+
+function linkName(link) {
+  const owner = nodes.get(link.from)
+  return link.group && owner.needs.length > 1 ? `需要 · 第 ${link.group} 组` : types[link.type]
+}
+
+function relationsPanel(parent, node) {
+  const edges = incident.get(node.id).slice().sort((a, b) => Number(b.changed) - Number(a.changed))
+  if (!edges.length) parent.append(el('p', 'muted', '这条认知还没有记录任何关系。'))
+  for (const link of edges) {
+    const target = nodes.get(other(link, node.id))
+    const forward = link.from === node.id
+    const label = forward ? `本条 → ${linkName(link)}` : `${linkName(link)} → 本条`
+    const row = button('', () => selectEdge(link), 'related')
+    row.append(el('span', 'linkLabel', label), el('strong', '', target.title), el('span', 'why', link.why))
+    if (link.changed) row.append(el('span', 'warning', '引用对象已有新版'))
+    parent.append(row)
+  }
+  conditions(parent, node)
+}
+
+function buildNode(node, revision) {
+  const header = el('div', 'intro')
+  const badges = el('div', 'badges')
+  badges.append(kindLabel(node), statusLabel(node), closeButton())
+  const identity = button(`${node.id} @r${node.rev}`, () => copy(node.id, '已复制认知 ID'), 'identity')
+  identity.title = '复制认知 ID'
+  identity.append(icon('copy'))
+  header.append(badges, el('h2', '', node.title), identity)
+  const tabs = el('div', 'tabs')
+  const views = { details: '详情', links: `关系 ${incident.get(node.id).length}`, history: `修订 ${node.history.length + 1}` }
+  for (const [key, label] of Object.entries(views)) {
+    const tab = button(label, () => selectNode(node, key))
+    tab.setAttribute('aria-pressed', key === state.tab)
+    tabs.append(tab)
+  }
+  const body = el('div', 'scroll')
+  if (state.tab === 'history') historyPanel(body, node, revision)
+  else if (state.tab === 'links') relationsPanel(body, node)
+  else {
+    if (node.flags.length) {
+      const warning = el('div', 'warning', node.flags.join(' · '))
+      if (node.hasUpdatedReference) warning.append(button('查看关系', () => selectNode(node, 'links'), 'text'))
+      body.append(warning)
+    }
+    facts(body, node)
+    field(body, '最新收录 · ' + states[node.state], time(node.recorded))
+    field(body, '修订说明', node.reason)
+  }
+  inspector.append(header, tabs, body)
+}
+
+function endpoint(node, caption) {
+  const item = button('', () => jumpTo(node), 'related endpoint')
+  const badges = el('div', 'badges')
+  badges.append(kindLabel(node), el('span', 'muted', caption + ' · r' + node.rev), icon('arrow'))
+  item.append(badges, el('strong', '', node.title), el('span', 'mono', node.id))
+  return item
+}
+
+function buildRelation(link) {
+  const source = nodes.get(link.from)
+  const target = nodes.get(link.to)
+  const header = el('div', 'intro badges')
+  header.append(icon('graph'), el('strong', '', '关系详情'), closeButton())
+  const body = el('div', 'scroll')
+  const connector = el('div', 'connector', linkName(link))
+  connector.prepend(icon('arrow'))
+  body.append(endpoint(source, '记录方'), connector, endpoint(target, '引用对象'))
+  if (tentative(link)) body.append(el('div', 'warning', '这条关系包含推断，仍需核实。'))
+  const basis = source.basis[target.id]
+  if (link.changed) {
+    body.append(el('div', 'warning', `引用时为 r${basis}，当前为 r${target.rev}，需核对本条关系。`))
+    body.append(button(`查看引用时的 r${basis}`, () => jumpTo(target, basis), 'text'))
+  }
+  field(body, '关系依据', link.why)
+  if (link.group) conditions(body, source)
+  field(body, '记录方的判断理由', source.why)
+  field(body, '如何核实', source.check)
+  field(body, '来源 · ' + levels[source.level], source.source)
+  field(body, '引用的修订', `${target.id} @r${basis}`)
+  inspector.append(header, body)
+}
+
+function closeButton() {
+  const close = button('', closeInspector, 'close', 'x')
+  close.title = '关闭详情'
+  close.setAttribute('aria-label', close.title)
+  return close
+}
+
+function correction() {
+  const link = state.edge
+  const node = state.node ?? nodes.get(link.from)
+  let subject = `${node.id} @r${node.rev}`
+  if (link) subject += ` → ${linkName(link)} → ${link.to} @r${node.basis[link.to]}`
+  const prompt = `$mom 请在 ${snapshot.name} 核对记忆「${subject}」。先读最新修订，核对适用范围和下游影响，按我的反馈修正。我的反馈是：`
+  copy(prompt, '已复制纠正请求，粘贴到 Codex 后补充反馈')
+}
+
+function drawInspector(revision) {
+  inspector.replaceChildren()
+  inspector.hidden = !state.node && !state.edge
+  if (inspector.hidden) return
+  const actions = el('div', 'actions')
+  if (state.node) {
+    buildNode(state.node, revision)
+    if (incident.get(state.node.id).length) {
+      const modes = el('div', 'modes')
+      for (const [mode, label] of Object.entries(scopes)) {
+        modes.append(button(label, () => focusOn(state.node, mode)))
+      }
+      actions.append(modes)
+    }
+  } else buildRelation(state.edge)
+  actions.append(button('复制纠正请求', correction, 'correct', 'copy'))
+  inspector.append(actions)
+}

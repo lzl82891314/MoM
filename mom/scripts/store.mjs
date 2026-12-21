@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { digest } from './project.mjs'
 
 export const format = 1
-export const version = '0.2.0'
+export const version = '0.3.0'
 
 export function transaction(db, operation) {
   db.exec('BEGIN IMMEDIATE')

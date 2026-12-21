@@ -5,6 +5,7 @@ import { applyBatch, exportJournal, format, generation, loadGraph, openStore, re
   snapshot, unpack, version } from './store.mjs'
 import { importJournal, saveRecords } from './records.mjs'
 import { search } from './graph.mjs'
+import { renderGraph, refreshGraph } from './render.mjs'
 import { history, listProjects } from './sessions.mjs'
 import { sync } from './sync.mjs'
 
@@ -14,6 +15,7 @@ const help = `MoM ${version} · Node.js 22.19+ · 全局选项 --repo <工作区
   recall <目标> [--work 动作]        检索上下文和跨模块联动候选，可重复 --work
   trace <id> | impact <id>          追溯依据或反查下游影响，--depth n
   revisions <id>                    查看历次修订
+  graph [--at ISO时间]               生成本项目的离线交互图谱与审计清单
   sync [--ref 引用] [--prefix 目录]   Git 变更或基线分批阅读，--overview 看概况，--watch 从现在开始
   sessions [--months 1|2]           Codex 回溯，--from 日期 --before 日期 --overview，--projects 枚举项目
   learn [--file 路径] [--batch 标识] [--base 版本]  写入 JSON 数组，默认从标准输入读取
@@ -76,7 +78,7 @@ function list(graph, options, limit) {
 const string = { type: 'string' }
 const allowed = {
   status: [], list: ['kind', 'offset', 'limit', 'at'], recall: ['work', 'depth', 'limit', 'at'],
-  trace: ['depth', 'limit', 'at'], impact: ['depth', 'limit', 'at'], revisions: [],
+  trace: ['depth', 'limit', 'at'], impact: ['depth', 'limit', 'at'], revisions: [], graph: ['at'],
   sessions: ['months', 'from', 'before', 'limit', 'overview', 'directory', 'projects'],
   sync: ['ref', 'prefix', 'limit', 'overview', 'watch', 'realign'],
   learn: ['file', 'batch', 'base'], backup: [], export: [], import: [],
@@ -108,6 +110,7 @@ async function main() {
   try {
     switch (command) {
       case 'status': return status(db, project)
+      case 'graph': return renderGraph(db, project, values.at === undefined ? null : date(values.at).toISOString())
       case 'sync': return sync(db, project, { ...values, limit, prefix: values.prefix ?? '' })
       case 'sessions': return await history(db, project, { ...values, limit, ...windowFor(values) })
       case 'revisions': return db.prepare('SELECT * FROM revisions WHERE id = ? ORDER BY rev').all(arg).map(unpack)
@@ -115,11 +118,17 @@ async function main() {
         const items = readInput(values.file)
         if (!Array.isArray(items) || (!items.length && !values.batch)) throw new Error('需要记录数组，空数组仅适用于确认批次。')
         const base = integer(values.base, undefined, 0, Number.MAX_SAFE_INTEGER)
-        return applyBatch(db, values.batch, items, base, () => saveRecords(db, items))
+        const result = applyBatch(db, values.batch, items, base, () => saveRecords(db, items))
+        if (result.saved?.length) refreshGraph(db, project)
+        return result
       }
       case 'backup': return await snapshot(db, project)
       case 'export': return exportJournal(db, project, arg)
-      case 'import': return importJournal(db, readJournal(project, arg))
+      case 'import': {
+        const result = importJournal(db, readJournal(project, arg))
+        if (result.imported) refreshGraph(db, project)
+        return result
+      }
       default: {
         const revision = generation(db)
         const graph = loadGraph(db, values.at && date(values.at).toISOString())

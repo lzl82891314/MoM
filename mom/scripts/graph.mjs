@@ -32,7 +32,9 @@ function ranked(graph, query) {
 function edgesOf(graph) {
   const edges = new Map([...graph.keys()].map(id => [id, []]))
   for (const node of graph.values()) {
-    const needs = node.needs.flat().map(to => ({ type: 'needs', to, why: '成立前提' }))
+    const needs = node.needs.flatMap((group, index) => group.map(to => ({
+      type: 'needs', to, why: '成立前提', group: index + 1,
+    })))
     for (const edge of [...needs, ...node.links]) {
       if (!graph.has(edge.to)) continue
       const changed = node.basis[edge.to] !== graph.get(edge.to).rev
@@ -83,6 +85,23 @@ function follow(edge, mode) {
   const forward = ['produces', 'provides', 'supports'].includes(edge.type)
   if (edge.type === 'related') return false
   return mode === 'impact' ? Boolean(edge.reverse) !== forward : Boolean(edge.reverse) === forward
+}
+
+// Preserve each stored edge once. Reachability uses the same directions as trace and impact.
+export function auditGraph(graph, project) {
+  const edges = edgesOf(graph)
+  const check = assessment(graph, project, edges)
+  const nodes = []
+  const links = []
+  for (const node of graph.values()) {
+    const incident = edges.get(node.id)
+    const targets = mode => incident.filter(edge => follow(edge, mode)).map(edge => edge.to)
+    nodes.push({ ...node, assessment: check(node), trace: targets('trace'), impact: targets('impact') })
+    for (const edge of incident) {
+      if (!edge.reverse) links.push({ from: node.id, ...edge })
+    }
+  }
+  return { nodes, links }
 }
 
 function walk(graph, edges, roots, mode, depth, limit, check) {

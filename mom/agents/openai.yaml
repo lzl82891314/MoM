@@ -1,4 +1,4 @@
 interface:
   display_name: "MoM · 工程记忆"
-  short_description: "还原项目决策，发现跨模块联动，追溯影响并从日常纠正中学习"
+  short_description: "还原项目决策，发现跨模块联动，用记忆图谱审计依据与影响"
   default_prompt: "用 $mom 从当前工程与历史反馈还原任务上下文，在确定方案前检查潜在联动，并记录本次新证据。"
