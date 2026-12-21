@@ -1,0 +1,7 @@
+.mom/
+*.sqlite
+*.sqlite-*
+*.jsonl
+*.jsonl.zst
+profile.md
+node_modules/

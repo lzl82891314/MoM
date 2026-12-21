@@ -1,0 +1,140 @@
+import { parseArgs } from 'node:util'
+import { readFileSync } from 'node:fs'
+import { projectAt } from './project.mjs'
+import { applyBatch, exportJournal, format, generation, loadGraph, openStore, readJournal,
+  snapshot, unpack, version } from './store.mjs'
+import { importJournal, saveRecords } from './records.mjs'
+import { search } from './graph.mjs'
+import { history, listProjects } from './sessions.mjs'
+import { sync } from './sync.mjs'
+
+const help = `MoM ${version} · Node.js 22.19+ · 全局选项 --repo <工作区>
+  status                            项目、配置位置和同步进度
+  list [--kind 类型] [--offset n]    列出认知和常用的工作标签
+  recall <目标> [--work 动作]        检索上下文和跨模块联动候选，可重复 --work
+  trace <id> | impact <id>          追溯依据或反查下游影响，--depth n
+  revisions <id>                    查看历次修订
+  sync [--ref 引用] [--prefix 目录]   Git 变更或基线分批阅读，--overview 看概况，--watch 从现在开始
+  sessions [--months 1|2]           Codex 回溯，--from 日期 --before 日期 --overview，--projects 枚举项目
+  learn [--file 路径] [--batch 标识] [--base 版本]  写入 JSON 数组，默认从标准输入读取
+  backup | export <文件> | import <文件>
+  查询支持 --limit n，认知查询支持 --at ISO时间。详见 references/commands.md。`
+
+function integer(value, fallback, min, max) {
+  if (value === undefined) return fallback
+  const number = Number(value)
+  if (!Number.isSafeInteger(number) || number < min || number > max) throw new Error(`数值范围 ${min} 到 ${max}。`)
+  return number
+}
+
+function date(value) {
+  const isoDay = /^\d{4}-\d{2}-\d{2}$/.test(value)
+  const time = new Date(isoDay ? value + 'T00:00:00' : value)
+  if (!Number.isFinite(time.getTime()) || (isoDay && time.getDate() !== Number(value.slice(-2)))) {
+    throw new Error('请使用 YYYY-MM-DD 或 ISO 时间。')
+  }
+  return time
+}
+
+function windowFor(options) {
+  if (options.months && options.from) throw new Error('请在 --from 和 --months 中选择一种。')
+  const end = options.before ? date(options.before) : new Date()
+  const start = options.from ? date(options.from) : new Date(end)
+  if (!options.from) {
+    start.setDate(1)
+    start.setMonth(start.getMonth() - integer(options.months, 2, 1, 120))
+    const last = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate()
+    start.setDate(Math.min(end.getDate(), last))
+  }
+  if (start >= end) throw new Error('时间窗口为空。')
+  return { start: start.getTime(), end: end.getTime() }
+}
+
+function readInput(file) {
+  const input = readFileSync(file || 0, 'utf8').replace(/^\uFEFF/, '')
+  try { return JSON.parse(input) } catch { throw new Error('请提供有效的 UTF-8 JSON 数组。') }
+}
+
+function status(db, project) {
+  return { version, format, generation: generation(db), ...project,
+    records: db.prepare("SELECT json_extract(content,'$.state') AS state, COUNT(*) AS count FROM current GROUP BY state").all(),
+    historyProcessed: db.prepare('SELECT COUNT(*) AS count FROM processed').get().count,
+    scans: db.prepare('SELECT * FROM cursors').all().map(row => ({
+      track: JSON.parse(row.track), ...JSON.parse(row.state),
+    })) }
+}
+
+function list(graph, options, limit) {
+  const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+  const records = [...graph.values()].filter(row => !options.kind || row.kind === options.kind)
+  const work = new Set(records.flatMap(r => r.work))
+  return { total: records.length, work: [...work].sort().slice(0, 150),
+    records: records.slice(offset, offset + limit).map(({ id, rev, title, state, level, kind, scope, work }) =>
+      ({ id, rev, title, state, level, kind, scope, work })) }
+}
+
+const string = { type: 'string' }
+const allowed = {
+  status: [], list: ['kind', 'offset', 'limit', 'at'], recall: ['work', 'depth', 'limit', 'at'],
+  trace: ['depth', 'limit', 'at'], impact: ['depth', 'limit', 'at'], revisions: [],
+  sessions: ['months', 'from', 'before', 'limit', 'overview', 'directory', 'projects'],
+  sync: ['ref', 'prefix', 'limit', 'overview', 'watch', 'realign'],
+  learn: ['file', 'batch', 'base'], backup: [], export: [], import: [],
+}
+
+async function main() {
+  const { positionals: [command, arg, ...rest], values } = parseArgs({
+    allowPositionals: true,
+    options: { repo: string, work: { ...string, multiple: true, default: [] }, kind: string,
+      limit: string, depth: string, offset: string, at: string, from: string, before: string,
+      months: string, directory: string, ref: string, prefix: string,
+      overview: { type: 'boolean' }, watch: { type: 'boolean' }, realign: { type: 'boolean' }, projects: { type: 'boolean' },
+      file: string, batch: string, base: string, help: { type: 'boolean' } },
+  })
+  if (values.help || !command || command === 'help') return help
+  if (!Object.hasOwn(allowed, command)) throw new Error(help)
+  const takesArg = ['trace', 'impact', 'recall', 'revisions', 'export', 'import'].includes(command)
+  if (rest.length || (takesArg ? !arg?.trim() : arg !== undefined)) throw new Error(help)
+  for (const key of Object.keys(values)) {
+    if (key === 'repo' || (key === 'work' && !values.work.length)) continue
+    if (!allowed[command].includes(key)) throw new Error(`${command} 不支持 --${key}。`)
+  }
+  if (values.projects) return await listProjects({ directory: values.directory, ...windowFor(values) })
+  const project = projectAt(values.repo || process.cwd())
+  const defaults = { sessions: 8, sync: 60, list: 30, impact: 40 }
+  const limit = integer(values.limit, defaults[command] ?? 12, 1, 500)
+  const depth = integer(values.depth, command === 'recall' ? 2 : 6, 1, 32)
+  const db = openStore(project)
+  try {
+    switch (command) {
+      case 'status': return status(db, project)
+      case 'sync': return sync(db, project, { ...values, limit, prefix: values.prefix ?? '' })
+      case 'sessions': return await history(db, project, { ...values, limit, ...windowFor(values) })
+      case 'revisions': return db.prepare('SELECT * FROM revisions WHERE id = ? ORDER BY rev').all(arg).map(unpack)
+      case 'learn': {
+        const items = readInput(values.file)
+        if (!Array.isArray(items) || (!items.length && !values.batch)) throw new Error('需要记录数组，空数组仅适用于确认批次。')
+        const base = integer(values.base, undefined, 0, Number.MAX_SAFE_INTEGER)
+        return applyBatch(db, values.batch, items, base, () => saveRecords(db, items))
+      }
+      case 'backup': return await snapshot(db, project)
+      case 'export': return exportJournal(db, project, arg)
+      case 'import': return importJournal(db, readJournal(project, arg))
+      default: {
+        const revision = generation(db)
+        const graph = loadGraph(db, values.at && date(values.at).toISOString())
+        const result = command === 'list' ? list(graph, values, limit)
+          : search(graph, project, command, arg, { work: values.work, limit, depth })
+        return { generation: revision, ...result }
+      }
+    }
+  } finally { db.close() }
+}
+
+try {
+  const result = await main()
+  console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2))
+} catch (error) {
+  console.error(error.message)
+  process.exitCode = 1
+}
