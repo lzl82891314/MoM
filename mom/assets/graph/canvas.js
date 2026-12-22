@@ -84,8 +84,9 @@ function zoomTo(value, x = map.clientWidth / 2, y = map.clientHeight / 2) {
 function drawCard(node) {
   const card = button('', () => selectNode(node), 'node')
   card.dataset.id = node.id
-  card.title = node.title
-  card.classList.add(node.kind)
+  card.dataset.layer = node.layer
+  card.title = kindName(node) + ' · ' + node.title
+  card.setAttribute('aria-label', card.title + ' · ' + assessments[node.assessment])
   card.classList.toggle('archived', inactive(node))
   card.classList.toggle('flagged', filters.review.match(node))
   card.style.setProperty('--diameter', diameter(node.id) + 'px')

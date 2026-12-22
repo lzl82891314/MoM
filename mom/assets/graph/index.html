@@ -34,7 +34,7 @@
     <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 23 10 9l6 8 6-8 4 14"/><circle cx="6" cy="23" r="2"/><circle cx="10" cy="9" r="2"/><circle cx="16" cy="17" r="2"/><circle cx="22" cy="9" r="2"/><circle cx="26" cy="23" r="2"/></svg>MoM</div>
     <div class="project"><svg class="icon"><use href="#i-folder"/></svg><strong id="project"></strong></div>
     <div id="branch" class="branch"></div>
-    <label class="search"><svg class="icon"><use href="#i-search"/></svg><input type="search" id="query" aria-label="搜索记忆" placeholder="搜索认知、来源、标签…"><kbd>/</kbd></label>
+    <label class="search"><svg class="icon"><use href="#i-search"/></svg><input type="search" id="query" aria-label="搜索记忆" placeholder="搜索记忆、来源、标签…"><kbd>/</kbd></label>
     <nav aria-label="视图">
       <button id="mapView" aria-pressed="true"><svg class="icon"><use href="#i-graph"/></svg>关系图谱</button>
       <button id="auditView" aria-pressed="false"><svg class="icon"><use href="#i-list"/></svg>审计清单</button>
@@ -42,11 +42,12 @@
   </header>
   <div class="workspace">
     <main>
+      <div id="layers" role="group" aria-label="记忆分层"></div>
       <div class="toolbar">
         <div class="filters">
           <label><select id="filter" aria-label="审计筛选"></select></label>
-          <label><select id="topic" aria-label="认知主题"></select></label>
-          <label><select id="kind" aria-label="认知类型"></select></label>
+          <label><select id="topic" aria-label="记忆主题"></select></label>
+          <label><select id="kind" aria-label="记忆类型"></select></label>
           <label><select id="relation" aria-label="关系类型"></select></label>
           <button class="text" id="reset" hidden>重置</button>
         </div>
@@ -54,7 +55,7 @@
       </div>
       <div id="surface">
         <button id="scope" class="floating" hidden></button>
-        <section id="map" aria-label="认知与关系图，可拖拽和缩放">
+        <section id="map" aria-label="记忆与关系图，可拖拽和缩放">
           <div id="world">
             <svg id="lines" aria-label="关系连线" xmlns="http://www.w3.org/2000/svg">
               <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0 0 10 5 0 10 2.5 5Z" fill="#6d809f"/></marker></defs>
@@ -81,7 +82,7 @@
               <div><i class="changed"></i>引用对象已有新版</div><div><i class="conflict"></i>冲突</div>
               <div id="key"></div>
               <p>节点越大，直接关系越多。橙色外圈表示待核对，灰色节点表示已停用或否定。</p>
-              <p>拖动空白处平移，滚轮放大可读卡片。双击认知只看直接关联。</p>
+              <p>拖动空白处平移，滚轮放大可读卡片。双击节点查看跨层的直接关联。</p>
             </div>
           </details>
         </div>

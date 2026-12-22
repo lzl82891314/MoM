@@ -2,7 +2,47 @@
 
 MoM 是一个本地工程记忆 Skill。开发者描述目标，Agent 在确定方案前查找其他模块的类似工作、尚未解决的问题和历史取舍。即使没有公共接口或开发计划，也可以先发现值得一起考虑的环节。
 
-例如做库存调拨时，另一项月末盘点功能碰巧很慢。两边都要核对库存。值得先查它们对库存快照的要求、读取和计算各花多久。如果盘点慢在打印，两个功能共用读取层就未必能改善盘点速度。
+## 架构
+
+当前 Agent 根据任务选择查询，核对证据后写入本机项目库。认知、经验和运行证据共用一张关系图，每条引用都能追溯到当时的修订。
+
+```mermaid
+flowchart TB
+    history("工程材料<br/>Git 变更与历史会话")
+    recent("近期活动<br/>任务目标与进度")
+    runtime("领域技能或助手<br/>操作步骤与结果")
+
+    history --> agent
+    recent --> agent
+    runtime <--> agent
+    agent("当前 Agent<br/>按任务选查资料<br/>核实并提炼记忆")
+    agent -->|learn · 追加修订| memory
+
+    subgraph memory["本机项目库 · SQLite"]
+        direction LR
+        knowledge("认知层<br/>原则与设计决策<br/>问题、约束与反例")
+        experience("经验层<br/>流程、能力与修复<br/>recipe · skill · fix")
+        evidence("运行证据<br/>运行记录与反馈<br/>run · feedback")
+        knowledge <-->|依赖与约束| experience
+        experience <-->|验证与反馈| evidence
+    end
+
+    memory --> lookup("工程上下文<br/>context · recall")
+    memory --> paths("查依据与影响<br/>trace · impact")
+    memory --> check("复核经验<br/>experience")
+    memory --> audit("离线图谱与审计<br/>graph")
+
+    classDef knowledgeStyle fill:#e9efff,stroke:#365ed6,color:#193882
+    classDef experienceStyle fill:#e0f6ed,stroke:#087d5b,color:#08513f
+    classDef evidenceStyle fill:#fff0de,stroke:#b7580b,color:#803908
+    class knowledge knowledgeStyle
+    class experience experienceStyle
+    class evidence evidenceStyle
+```
+
+启用自动接入后，Hook 在提问时提供工程记忆摘要。Agent 可以用 `sync`、`sessions` 和 `inbox` 补读工程材料，用 `activity list` 和 `activity get` 回看近期任务。需要实际操作时，领域技能或产品内助手按本次授权执行，主会话核实结果并记录证据。
+
+例如做库存调拨时，Agent 可以先从认知层查到盘点慢的历史问题，再从经验层找到核对库存快照的步骤，最后回看运行证据，确认耗时发生在读取、计算还是打印。下次复测时，Agent 会核对实际版本、环境和前提，判断哪些步骤可以复用。
 
 ## 安装
 
@@ -62,7 +102,9 @@ node mom/scripts/setup.mjs install
 node --disable-warning=ExperimentalWarning "$env:USERPROFILE/.codex/skills/mom/scripts/mom.mjs" graph
 ```
 
-滚轮放大查看卡片，双击认知查看直接关联，点击箭头查看关系的理由。右侧可追溯前提、查看下游影响或展开旧修订。切到“审计清单”可以筛选待核对、冲突、引用已更新和未连接的认知。需要纠正时，复制纠正请求回到 Codex 补充反馈。
+关系图谱和审计清单都可以按层查看。**认知层**用蓝色，**经验层**用绿色，**运行证据**用橙色。选择一条经验，右侧的“跨层关联”会列出它直接关联的设计决定、运行和反馈。点击关联可核对两端的修订。双击节点可把相关记忆一起放到图上。
+
+滚轮放大查看卡片。右侧可追溯前提、查看下游影响或展开旧修订。切到“审计清单”可以筛选待核对、冲突、引用已更新和未连接的记忆。需要纠正时，复制纠正请求回到 Codex 补充反馈。
 
 首次生成后，新增或修订记忆会更新同一份 `graph.html`，刷新浏览器即可查看。追加 `--at 2026-01-01T00:00:00Z` 可单独回看指定收录时间的图谱。判定版本适用性时采用生成页面的工作区提交。[图谱操作与审计](mom/references/commands.md#图谱和审计)
 

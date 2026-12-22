@@ -33,10 +33,12 @@ function conditions(parent, node) {
   parent.append(group)
 }
 
+const runResults = { passed: '通过', failed: '失败', blocked: '阻塞' }
+const feedbackLabels = { confirmed: '明确确认', useful: '有用', wrong: '错误', outdated: '过时' }
+
 function runtimeFacts(parent, { run, procedure, experience, rating }) {
   if (run) {
-    const result = { passed: '通过', failed: '失败', blocked: '阻塞' }
-    field(parent, run.mode === 'live' ? '实机' : '模拟', result[run.result] + ' · ' + time(run.at))
+    field(parent, run.mode === 'live' ? '实机' : '模拟', runResults[run.result] + ' · ' + time(run.at))
     field(parent, '操作目标', run.intent)
     field(parent, '实际产物', [run.target.productVersion, run.target.branch, run.target.commit].filter(Boolean).join(' · '))
     field(parent, '环境', Object.entries(run.environment).map(([k, v]) => k + ' · ' + v).join('\n'))
@@ -64,11 +66,11 @@ function runtimeFacts(parent, { run, procedure, experience, rating }) {
   }
   field(parent, '待核对的反馈', experience?.concerns.join('\n'))
   field(parent, '已修订或已撤回的依据', experience?.outdated.join('\n'))
-  if (rating) field(parent, '反馈', { confirmed: '明确确认', useful: '有用', wrong: '错误', outdated: '过时' }[rating])
+  if (rating) field(parent, '反馈', feedbackLabels[rating])
 }
 
 function facts(parent, node) {
-  field(parent, '认知内容', node.claim)
+  field(parent, '记忆内容', node.claim)
   runtimeFacts(parent, node)
   field(parent, '判断理由', node.why)
   field(parent, '适用范围', node.scope)
@@ -106,18 +108,39 @@ function linkName(link) {
   return link.group && owner.needs.length > 1 ? `需要 · 第 ${link.group} 组` : types[link.type]
 }
 
-function relationsPanel(parent, node) {
-  const edges = incident.get(node.id).slice().sort((a, b) => Number(b.changed) - Number(a.changed))
-  if (!edges.length) parent.append(el('p', 'muted', '这条认知还没有记录任何关系。'))
-  for (const link of edges) {
-    const target = nodes.get(other(link, node.id))
-    const forward = link.from === node.id
-    const label = forward ? `本条 → ${linkName(link)}` : `${linkName(link)} → 本条`
-    const row = button('', () => selectEdge(link), 'related')
-    row.append(el('span', 'linkLabel', label), el('strong', '', target.title), el('span', 'why', link.why))
-    if (link.changed) row.append(el('span', 'warning', '引用对象已有新版'))
-    parent.append(row)
+function relatedRow(node, link, compact) {
+  const target = nodes.get(other(link, node.id))
+  const row = button('', () => selectEdge(link), 'related')
+  row.title = target.title
+  const heading = el('span', 'badges')
+  const label = kindLabel(target)
+  heading.append(label, icon('arrow'))
+  let result = feedbackLabels[target.rating]
+  if (target.run) result = (target.run.mode === 'live' ? '实机' : '模拟') + runResults[target.run.result]
+  if (result) label.append(' · ' + result)
+  row.append(heading, el('strong', '', target.title))
+  if (!compact) {
+    const direction = link.from === node.id ? `本条 → ${linkName(link)}` : `${linkName(link)} → 本条`
+    row.append(el('span', 'linkLabel', direction), el('span', 'why', link.why))
   }
+  if (link.changed) row.append(el('span', 'warning', '引用对象已有新版'))
+  if (inactive(target)) row.append(el('span', 'muted', states[target.state]))
+  return row
+}
+
+function relationsPanel(parent, node, crossOnly = false) {
+  // Resolve links against the complete snapshot even when the canvas shows one layer.
+  const edges = incident.get(node.id).filter(link => !crossOnly || nodes.get(other(link, node.id)).layer !== node.layer)
+  edges.sort((a, b) => Number(b.changed) - Number(a.changed))
+  if (crossOnly) {
+    if (!edges.length) return
+    const group = el('div', 'crossLinks')
+    parent.append(el('h3', '', '跨层关联 · ' + edges.length), group)
+    for (const link of edges) group.append(relatedRow(node, link, true))
+    return
+  }
+  if (!edges.length) parent.append(el('p', 'muted', '这条记忆还没有记录任何关系。'))
+  for (const link of edges) parent.append(relatedRow(node, link, false))
   conditions(parent, node)
 }
 
@@ -125,8 +148,8 @@ function buildNode(node, revision) {
   const header = el('div', 'intro')
   const badges = el('div', 'badges')
   badges.append(kindLabel(node), statusLabel(node), closeButton())
-  const identity = button(`${node.id} @r${node.rev}`, () => copy(node.id, '已复制认知 ID'), 'identity')
-  identity.title = '复制认知 ID'
+  const identity = button(`${node.id} @r${node.rev}`, () => copy(node.id, '已复制记忆 ID'), 'identity')
+  identity.title = '复制记忆 ID'
   identity.append(icon('copy'))
   header.append(badges, el('h2', '', node.title), identity)
   const tabs = el('div', 'tabs')
@@ -145,6 +168,7 @@ function buildNode(node, revision) {
       if (node.hasUpdatedReference) warning.append(button('查看关系', () => selectNode(node, 'links'), 'text'))
       body.append(warning)
     }
+    relationsPanel(body, node, true)
     facts(body, node)
     field(body, '最新收录 · ' + states[node.state], time(node.recorded))
     field(body, '修订说明', node.reason)

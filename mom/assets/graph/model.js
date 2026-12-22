@@ -2,10 +2,11 @@ const $ = id => document.getElementById(id)
 const snapshot = JSON.parse($('snapshot').textContent)
 const nodes = new Map(snapshot.nodes.map(node => [node.id, node]))
 const links = snapshot.links
+const layers = { all: '全部记忆', knowledge: '认知层', experience: '经验层', evidence: '运行证据' }
 const kinds = {
-  principle: '原则', policy: '策略', workflow: '流程', problem: '问题', capability: '能力',
-  decision: '决策', hypothesis: '假设', case: '案例', artifact: '产物', preference: '偏好', lesson: '经验',
-  run: '运行', recipe: '操作流程', skill: '执行能力', fix: '修复经验', feedback: '反馈',
+  principle: '原则', policy: '策略', workflow: '业务流程', problem: '问题', capability: '系统能力',
+  decision: '决策', hypothesis: '假设', case: '案例', artifact: '产物', preference: '偏好', lesson: '经验教训',
+  run: '运行记录', recipe: '操作流程', skill: '执行能力', fix: '修复经验', feedback: '反馈',
 }
 const levels = { user: '开发者说明', observed: '直接证据', reported: '转述', inferred: '推断' }
 const states = { active: '生效', open: '开放', review: '待审阅', rejected: '已否定', retired: '已停用' }
@@ -55,20 +56,19 @@ for (const node of nodes.values()) {
   node.topic = node.id.includes('/') ? node.id.split('/')[0] : ''
   node.keywords = [node.id, node.title, node.claim, node.why, node.scope, node.source, node.check,
     JSON.stringify(node.run), JSON.stringify(node.procedure), node.rating,
-    node.reason, ...node.work, levels[node.level], kinds[node.kind], ...incident.get(node.id).map(edge => edge.why),
+    node.reason, ...node.work, levels[node.level], layers[node.layer], kinds[node.kind], ...incident.get(node.id).map(edge => edge.why),
   ].join(' ').toLowerCase()
 }
 const filters = {
-  all: { label: '全部认知', match: () => true },
+  all: { label: '全部状态', match: () => true },
   review: { label: '待核对', match: node => !inactive(node) && node.flags.length > 0 },
   conflict: { label: '有冲突', match: node => node.assessment === 'conflict' },
   updated: { label: '引用已更新', match: node => node.hasUpdatedReference },
   isolated: { label: '未连接', match: node => incident.get(node.id).length === 0 },
   archived: { label: '已停用或否定', match: inactive },
-  procedures: { label: '运行经验', match: node => node.procedure },
   failures: { label: '实机失败', match: node => node.run?.mode === 'live' && node.run.result === 'failed' },
 }
-const state = { view: 'map', node: null, edge: null, tab: 'details', scope: null }
+const state = { view: 'map', layer: 'all', node: null, edge: null, tab: 'details', scope: null }
 
 function focused(node, mode) {
   const ids = new Set([node.id])
@@ -89,14 +89,26 @@ function visibleGraph() {
   const topic = $('topic').value
   const relation = $('relation').value
   const filter = filters[$('filter').value]
-  const visible = snapshot.nodes.filter(node =>
-    (!state.scope || state.scope.ids.has(node.id)) && filter.match(node) &&
+  const matches = snapshot.nodes.filter(node =>
+    (!state.scope || state.scope.ids.has(node.id)) &&
     (!topic || node.topic === topic) && (!kind || node.kind === kind) &&
     (!relation || incident.get(node.id).some(edge => edge.type === relation)) &&
     query.every(term => node.keywords.includes(term)))
+  // Each facet counts the results of the other filters, including the focused scope.
+  const counts = Object.fromEntries(Object.keys(layers).map(key => [key, 0]))
+  const layerNodes = []
+  const visible = []
+  for (const node of matches) {
+    const inLayer = state.layer === 'all' || node.layer === state.layer
+    if (inLayer) layerNodes.push(node)
+    if (!filter.match(node)) continue
+    counts.all++
+    counts[node.layer]++
+    if (inLayer) visible.push(node)
+  }
   const ids = new Set(visible.map(node => node.id))
   const edges = links.filter(edge => ids.has(edge.from) && ids.has(edge.to) && (!relation || edge.type === relation))
-  return { visible, edges, ids }
+  return { visible, edges, ids, counts, layerNodes }
 }
 
 function el(tag, name, text) {
@@ -125,10 +137,15 @@ function button(label, click, name, symbol) {
   return element
 }
 
+function kindName(node) {
+  return layers[node.layer] + ' · ' + kinds[node.kind]
+}
+
 function kindLabel(node) {
   const icons = { policy: 'principle', preference: 'list', lesson: 'hypothesis',
     recipe: 'workflow', run: 'time', skill: 'capability', fix: 'problem', feedback: 'case' }
-  const label = el('span', 'kind ' + node.kind, kinds[node.kind])
+  const label = el('span', 'kind', kindName(node))
+  label.dataset.layer = node.layer
   label.prepend(icon(icons[node.kind] ?? node.kind))
   return label
 }

@@ -201,6 +201,13 @@ function follow(edge, mode) {
   return mode === 'impact' ? Boolean(edge.reverse) !== forward : Boolean(edge.reverse) === forward
 }
 
+// Layer membership describes a memory's role, independent of its verification status.
+function memoryLayer(kind) {
+  if (procedures.has(kind)) return 'experience'
+  if (runtimeKinds.has(kind)) return 'evidence'
+  return 'knowledge'
+}
+
 // Preserve each stored edge once. Reachability uses the same directions as trace and impact.
 export function auditGraph(graph, project) {
   const edges = edgesOf(graph)
@@ -210,7 +217,7 @@ export function auditGraph(graph, project) {
   for (const node of graph.values()) {
     const incident = edges.get(node.id)
     const targets = mode => incident.filter(edge => follow(edge, mode)).map(edge => edge.to)
-    nodes.push({ ...node, ...describe(node), trace: targets('trace'), impact: targets('impact') })
+    nodes.push({ ...node, layer: memoryLayer(node.kind), ...describe(node), trace: targets('trace'), impact: targets('impact') })
     for (const edge of incident) {
       if (!edge.reverse) links.push({ from: node.id, ...edge })
     }
