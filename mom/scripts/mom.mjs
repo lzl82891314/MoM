@@ -7,7 +7,7 @@ import { importJournal, saveRecords } from './records.mjs'
 import { search } from './graph.mjs'
 import { renderGraph, refreshGraph } from './render.mjs'
 import { history, inbox, listProjects } from './sessions.mjs'
-import { automationStatus, context } from './context.mjs'
+import { asksAboutActivity, automationStatus, context, recentActivity } from './context.mjs'
 import { sync } from './sync.mjs'
 
 const help = `MoM ${version} · Node.js 22.19+ · 全局选项 --repo <工作区>
@@ -114,7 +114,7 @@ async function main() {
   try {
     switch (command) {
       case 'status': return status(db, project)
-      case 'context': return context(db, project, arg, process.env.CODEX_THREAD_ID)
+      case 'context': return await context(db, project, arg, process.env.CODEX_THREAD_ID)
       case 'inbox': return await inbox(db, project, limit)
       case 'graph': return renderGraph(db, project, values.at === undefined ? null : date(values.at).toISOString())
       case 'sync': return sync(db, project, { ...values, limit, prefix: values.prefix ?? '' })
@@ -136,6 +136,12 @@ async function main() {
         return result
       }
       default: {
+        if (command === 'recall' && !values.at && !values.work.length && asksAboutActivity(arg)) {
+          if (process.env.MOM_DISABLE === '1') return { disabled: true }
+          const activity = await recentActivity(db, project, arg, { session: process.env.CODEX_THREAD_ID, limit })
+          return { generation: generation(db), activity, truncated: activity.truncated,
+            records: [], otherMatches: [], possibleLinks: [], counterexamples: [] }
+        }
         const revision = generation(db)
         const graph = loadGraph(db, values.at && date(values.at).toISOString())
         const result = command === 'list' ? list(graph, values, limit)

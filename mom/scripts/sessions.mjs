@@ -59,18 +59,20 @@ function belongs(meta, project) {
   return remote ? remote === project.id : localPath(meta.cwd) === localPath(project.folder)
 }
 
-async function parse(file, project) {
+async function parse(file, project, deadline = Infinity) {
   const output = new PassThrough()
   const streams = [createReadStream(file)]
   if (file.endsWith('.zst')) streams.push(createZstdDecompress())
   const done = pipeline(...streams, output).catch(error => error)
   const reader = createInterface({ input: output, crlfDelay: Infinity })
   const rows = []
+  const interrupted = new Set()
   let meta
   let lineNumber = 0
   let invalid = 0
   try {
     for await (const line of reader) {
+      if (deadline !== Infinity && Date.now() >= deadline) throw new Error('读取近期会话超时。')
       lineNumber++
       const header = line.slice(0, 480)
       if (!meta) {
@@ -81,11 +83,15 @@ async function parse(file, project) {
         if (!belongs(meta, project)) return null
         continue
       }
-      if (!header.includes('"event_msg"') || !/"(?:UserMessage|AgentMessage|user_message|agent_message)"/.test(header)) continue
+      if (!header.includes('"event_msg"') || !/"(?:UserMessage|AgentMessage|user_message|agent_message|turn_aborted)"/.test(header)) continue
       let event
       try { event = JSON.parse(line) } catch { invalid++; continue }
       const p = event.payload
       if (event.type !== 'event_msg' || !p || (p.thread_id && p.thread_id !== meta.id)) continue
+      if (p.type === 'turn_aborted') {
+        interrupted.add(p.turn_id)
+        continue
+      }
       const msg = message(event)
       if (typeof msg?.value !== 'string' || !Number.isFinite(Date.parse(event.timestamp))) continue
       const value = clean(msg.value)
@@ -101,7 +107,7 @@ async function parse(file, project) {
     const error = await done
     if (error) throw error
     if (!meta) throw new Error('空会话')
-    return { rows, meta, invalid }
+    return { rows, meta, invalid, interrupted }
   } finally {
     reader.close()
     output.destroy()
@@ -109,7 +115,7 @@ async function parse(file, project) {
   }
 }
 
-function excerpt(row, length) {
+export function excerpt(row, length) {
   if (!row) return undefined
   const text = row.value.length <= length ? row.value :
     row.value.slice(0, Math.ceil(length * 0.65)) + ' … ' + row.value.slice(-Math.floor(length * 0.35))
@@ -143,45 +149,81 @@ function material(meta, key, pair, includeAnswer) {
     context: excerpt(pair.previous, 240) }
 }
 
-// Only resolve a Codex rollout. A session can move or be compressed after its last hook.
-function rollout(row, root) {
+// A thread can span several rollouts. Acknowledged turns no longer hold a path.
+function turnReader(project, deadline = Infinity) {
+  const root = process.env.CODEX_HOME || join(homedir(), '.codex')
   const folders = ['sessions', 'archived_sessions'].map(name => join(root, name))
-  const file = row.transcript
-  if (file && folders.some(folder => localPath(file).startsWith(localPath(folder) + sep)) &&
-      /^rollout-.*\.jsonl(?:\.zst)?$/.test(basename(file)) && existsSync(file)) return file
-  for (const folder of folders) {
-    for (const candidate of walk(folder)) {
-      if (basename(candidate).includes(row.session)) return candidate
+  const loaded = new Map()
+  let files
+  function* candidates({ session, transcript }) {
+    if (transcript && folders.some(folder => localPath(transcript).startsWith(localPath(folder) + sep)) &&
+        /^rollout-.*\.jsonl(?:\.zst)?$/.test(basename(transcript)) && existsSync(transcript)) yield transcript
+    files ??= folders.flatMap(folder => [...walk(folder)]).sort().reverse()
+    for (const file of files) {
+      if (basename(file).includes(session) && (!transcript || localPath(file) !== localPath(transcript))) yield file
+    }
+  }
+  return async row => {
+    for (const file of candidates(row)) {
+      const key = localPath(file)
+      if (!loaded.has(key)) {
+        if (Date.now() >= deadline) continue
+        loaded.set(key, await parse(file, project, deadline).catch(() => null))
+      }
+      const source = loaded.get(key)
+      if (source?.meta.id === row.session && source.rows.some(msg => msg.user && msg.turn === row.turn)) {
+        return source
+      }
     }
   }
 }
 
+// Read only submitted turns. Looking at a task must never claim its learning batch.
+export async function recentTurns(db, project, session, turn, otherSessionsOnly) {
+  const now = Date.now()
+  const since = now - 24 * 60 * 60 * 1000
+  const read = turnReader(project, now + 3500)
+  const limit = 32
+  const rows = db.prepare('SELECT * FROM auto_turns WHERE started >= ? ORDER BY started DESC LIMIT ?')
+    .all(since, limit + 1)
+  const stillSubmitted = db.prepare('SELECT 1 FROM auto_turns WHERE ticket = ?')
+  const turns = []
+  let unavailable = 0
+  for (const row of rows.slice(0, limit)) {
+    if (row.session === session && (otherSessionsOnly || row.turn === turn)) continue
+    const source = await read(row).catch(() => null)
+    if (!source) {
+      unavailable++
+      continue
+    }
+    const messages = source.rows.filter(msg => msg.turn === row.turn && msg.time <= now)
+    if (messages.some(msg => msg.user && noLearning(msg.value))) continue
+    const requests = pairs(messages, true).filter(pair => pair.question.time >= since)
+    // A concurrent opt-out or steering message may have withdrawn this receipt.
+    if (requests.length && stillSubmitted.get(row.ticket)) {
+      turns.push({ session: row.session, turn: row.turn, workspace: basename(source.meta.cwd), branch: source.meta.git?.branch,
+        interrupted: source.interrupted.has(row.turn), requests })
+    }
+  }
+  return { turns, unavailable, truncated: rows.length > limit }
+}
+
 export async function inbox(db, project, limit) {
-  const root = process.env.CODEX_HOME || join(homedir(), '.codex')
+  const read = turnReader(project)
   const base = generation(db)
   const ready = db.prepare(`SELECT * FROM auto_turns WHERE stage = 'ready' AND started <= ?
     ORDER BY priority DESC, started LIMIT ?`).all(Date.now(), limit + 8)
   // A missing or moving transcript should not permanently occupy the front of the queue.
   const defer = db.prepare("UPDATE auto_turns SET started = ? WHERE ticket = ? AND stage = 'ready'")
   const processed = db.prepare('SELECT 1 FROM processed WHERE event = ?')
-  const loaded = new Map()
   const skipped = []
   const items = []
   const tickets = []
   const events = new Set()
   for (const row of ready) {
     if (tickets.length >= limit) break
-    let session
-    try {
-      if (!loaded.has(row.session)) {
-        const file = rollout(row, root)
-        loaded.set(row.session, file ? await parse(file, project) : null)
-      }
-      session = loaded.get(row.session)
-    } catch {
-      loaded.set(row.session, null)
-    }
-    const turns = session?.meta.id === row.session
+    const session = await read(row).catch(() => null)
+    const turns = session
       ? pairs(session.rows, true).filter(pair => pair.question.turn === row.turn) : []
     if (!turns.length) {
       defer.run(Date.now() + 60 * 60000, row.ticket)
