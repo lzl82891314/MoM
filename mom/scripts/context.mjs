@@ -22,7 +22,7 @@ export function automationStatus(db) {
 
 // One SQLite statement pins the current records and the generation they describe.
 // Git ancestry checks happen after the statement finishes, outside a write lock.
-export function context(db, project, prompt, session, { remember = true, bytes = 0, preview = false, parent = null } = {}) {
+export function context(db, project, prompt, session, { remember = true, preview = false, parent = null } = {}) {
   const workspace = { project: project.name, branch: project.branch, head: project.head?.slice(0, 12) }
   const prior = session && db.prepare('SELECT * FROM auto_sessions WHERE session = ?').get(session)
   const proposal = parent?.pendingFocus
@@ -72,16 +72,16 @@ export function context(db, project, prompt, session, { remember = true, bytes =
     // Automatic suggestions can belong to a side question. Keep an existing
     // engineering focus until the agent acknowledges this turn or runs context.
     if (preview && prior && focus.length) {
-      const result = db.prepare(`UPDATE auto_sessions SET seen = ?, bytes = CASE WHEN bytes = 0 THEN ? ELSE bytes END
-        WHERE session = ? AND seen = ?`).run(now, bytes, session, prior.seen)
+      const result = db.prepare('UPDATE auto_sessions SET seen = ? WHERE session = ? AND seen = ?')
+        .run(now, session, prior.seen)
       if (result.changes) pendingFocus = { session, seen: now, entries: next }
     } else {
+      // Both supported storage formats still require the two legacy checkpoint columns.
       db.prepare(`INSERT INTO auto_sessions (session, generation, focus, seen, checkpoint, bytes)
-        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(session) DO UPDATE SET
-        bytes = CASE WHEN auto_sessions.bytes = 0 THEN excluded.bytes ELSE auto_sessions.bytes END,
+        VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(session) DO UPDATE SET
         generation = excluded.generation, focus = excluded.focus, seen = excluded.seen
         WHERE excluded.generation >= auto_sessions.generation`)
-        .run(session, generation, JSON.stringify(next), now, now, bytes)
+        .run(session, generation, JSON.stringify(next), now, now)
     }
   }
   return { ...state, records, recent, pendingFocus }

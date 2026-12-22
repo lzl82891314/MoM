@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { digest } from './project.mjs'
 
 export const format = 2
-export const version = '0.6.2'
+export const version = '0.6.3'
 
 export function storeFormat(db) {
   return db.prepare('PRAGMA user_version').get().user_version
