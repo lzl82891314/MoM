@@ -33,6 +33,10 @@ function changed(root, base, target) {
   return changes
 }
 
+/**
+ * @param {string} root
+ * @param {{ ref?: string, head?: string, staged?: boolean, goal?: string }} [options]
+ */
 export function changeReview(root, { ref = 'HEAD', head, staged, goal = '' } = {}) {
   if (staged && head) throw new Error('--staged 和 --head 只能选择一个。')
   const base = commit(root, ref)
@@ -55,7 +59,7 @@ export function changeReview(root, { ref = 'HEAD', head, staged, goal = '' } = {
     try {
       for (const id of review(read(root, path, target), after, added)) covered.add(id)
       records.push(path)
-    } catch (error) { errors.push(`${path}：${error.message}`) }
+    } catch (error) { errors.push(`${path}：${error instanceof Error ? error.message : String(error)}`) }
   }
   const missing = [...required].filter(id => !covered.has(id))
   const candidates = Object.fromEntries([...required].map(id => [id, after.entries.get(id) ?? before.entries.get(id)]))

@@ -12,7 +12,7 @@ export function git(cwd, args, optional = false) {
       encoding: 'utf8', maxBuffer: 96 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
     }).trimEnd()
   } catch (error) {
-    if (optional && error.status) return ''
+    if (optional && error instanceof Error && 'status' in error && error.status) return ''
     throw new Error(`Git ${args[0]} 失败，请核对工作区、引用与本地历史。`)
   }
 }

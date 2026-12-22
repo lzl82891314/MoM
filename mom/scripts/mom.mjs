@@ -6,13 +6,16 @@ import { applyBatch, exportJournal, generation, loadGraph, openStore, readJourna
 import { importJournal, saveRecords } from './records.mjs'
 import { search } from './graph.mjs'
 import { renderGraph, refreshGraph } from './render.mjs'
-import { history, inbox, listProjects } from './sessions.mjs'
-import { asksAboutActivity, automationStatus, context, recentActivity } from './context.mjs'
+import { getActivity, history, inbox, listActivity, listProjects } from './sessions.mjs'
+import { automationStatus, context } from './context.mjs'
 import { sync } from './sync.mjs'
 
 const help = `MoM ${version} · Node.js 22.19+ · 全局选项 --repo <工作区>
   status                            项目、配置位置和同步进度
   context <任务关键词>                 本轮精简上下文和上次检索后的共享更新
+  activity list [--since 3h] [--before 时间] [--limit n] [--session ID | --other-sessions] [--workspace 目录名]
+                                    按用户消息时间列出同项目任务，默认近 24 小时
+  activity get --turn ID [--session ID] [--before 时间]  查看指定轮次的要求、进度和回报
   inbox [--limit n]                 读取自动收集的待提炼对话批次
   list [--kind 类型] [--offset n]    列出认知和常用的工作标签
   recall <目标> [--work 动作]        检索上下文和跨模块联动候选，可重复 --work
@@ -41,6 +44,16 @@ function date(value) {
     throw new Error('请使用 YYYY-MM-DD 或 ISO 时间。')
   }
   return time
+}
+
+function activityWindow({ since = '24h', before }) {
+  const end = before === undefined ? Date.now() : date(before).getTime()
+  const duration = /^(\d+)([mhd])$/.exec(since)
+  if (!duration && !/^\d{4}-\d{2}-\d{2}/.test(since)) throw new Error('--since 需要 30m、3h、1d 或 ISO 日期时间。')
+  const unit = { m: 60000, h: 3600000, d: 86400000 }
+  const start = duration ? end - Number(duration[1]) * unit[duration[2]] : date(since).getTime()
+  if (!Number.isFinite(new Date(start).getTime()) || start >= end) throw new Error('请核对 --since 和 --before 的时间范围。')
+  return { start, end }
 }
 
 function windowFor(options) {
@@ -80,8 +93,10 @@ function list(graph, options, limit) {
       ({ id, rev, title, state, level, kind, scope, work })) }
 }
 
-const string = { type: 'string' }
+const string = /** @type {const} */ ({ type: 'string', multiple: false })
 const allowed = {
+  'activity list': ['since', 'before', 'limit', 'session', 'other-sessions', 'workspace'],
+  'activity get': ['turn', 'session', 'before'],
   status: [], context: [], inbox: ['limit'], list: ['kind', 'offset', 'limit', 'at'], recall: ['work', 'depth', 'limit', 'at'],
   trace: ['depth', 'limit', 'at'], impact: ['depth', 'limit', 'at'], revisions: [], graph: ['at'],
   sessions: ['months', 'from', 'before', 'limit', 'overview', 'directory', 'projects'],
@@ -91,33 +106,48 @@ const allowed = {
 }
 
 async function main() {
-  const { positionals: [command, arg, ...rest], values } = parseArgs({
+  const { positionals: [name, arg, ...rest], values } = parseArgs({
     allowPositionals: true,
     options: { repo: string, work: { ...string, multiple: true, default: [] }, kind: string,
       limit: string, depth: string, offset: string, at: string, from: string, before: string,
+      since: string, turn: string, session: string, workspace: string, 'other-sessions': { type: 'boolean' },
       months: string, directory: string, ref: string, prefix: string,
       overview: { type: 'boolean' }, watch: { type: 'boolean' }, realign: { type: 'boolean' }, projects: { type: 'boolean' },
       file: string, batch: string, base: string, help: { type: 'boolean' } },
   })
-  if (values.help || !command || command === 'help') return help
-  if (!Object.hasOwn(allowed, command)) throw new Error(help)
-  const takesArg = ['trace', 'impact', 'recall', 'revisions', 'export', 'import', 'context', 'experience'].includes(command)
+  if (values.help || !name || name === 'help') return help
+  const command = name === 'activity' ? `activity ${arg}` : name
+  if (name.includes(' ') || !Object.hasOwn(allowed, command)) throw new Error(help)
+  const takesArg = ['trace', 'impact', 'recall', 'revisions', 'export', 'import', 'context', 'experience', 'activity'].includes(name)
   if (rest.length || (takesArg ? !arg?.trim() : arg !== undefined)) throw new Error(help)
   for (const key of Object.keys(values)) {
     if (key === 'repo' || (key === 'work' && !values.work.length)) continue
     if (!allowed[command].includes(key)) throw new Error(`${command} 不支持 --${key}。`)
   }
   if (values.projects) return await listProjects({ directory: values.directory, ...windowFor(values) })
-  if (command === 'context' && process.env.MOM_DISABLE === '1') return { disabled: true }
+  if ((name === 'context' || name === 'activity') && process.env.MOM_DISABLE === '1') return { disabled: true }
   const project = projectAt(values.repo || process.cwd())
-  const defaults = { sessions: 8, sync: 60, list: 30, impact: 40, inbox: 3 }
+  const defaults = { 'activity list': 10, sessions: 8, sync: 60, list: 30, impact: 40, inbox: 3 }
   const limit = integer(values.limit, defaults[command] ?? 12, 1, 500)
   const depth = integer(values.depth, command === 'recall' ? 2 : 6, 1, 32)
   const db = openStore(project)
   try {
     switch (command) {
       case 'status': return status(db, project)
-      case 'context': return await context(db, project, arg, process.env.CODEX_THREAD_ID)
+      case 'context': return context(db, project, arg, process.env.CODEX_THREAD_ID)
+      case 'activity list': {
+        const excludeSession = values['other-sessions'] ? process.env.CODEX_THREAD_ID : undefined
+        if (values['other-sessions'] && (!excludeSession || values.session !== undefined)) {
+          throw new Error('--other-sessions 需要当前线程 ID，且与 --session 互斥。')
+        }
+        return await listActivity(db, project, { ...activityWindow(values), limit, excludeSession,
+          session: values.session, workspace: values.workspace })
+      }
+      case 'activity get': {
+        if (!values.turn?.trim()) throw new Error('activity get 需要 --turn ID。')
+        const end = values.before === undefined ? Date.now() : date(values.before).getTime()
+        return await getActivity(db, project, { turn: values.turn, session: values.session, end })
+      }
       case 'inbox': return await inbox(db, project, limit)
       case 'graph': return renderGraph(db, project, values.at === undefined ? null : date(values.at).toISOString())
       case 'sync': return sync(db, project, { ...values, limit, prefix: values.prefix ?? '' })
@@ -140,12 +170,6 @@ async function main() {
         return result
       }
       default: {
-        if (command === 'recall' && !values.at && !values.work.length && asksAboutActivity(arg)) {
-          if (process.env.MOM_DISABLE === '1') return { disabled: true }
-          const activity = await recentActivity(db, project, arg, { session: process.env.CODEX_THREAD_ID, limit })
-          return { generation: generation(db), activity, truncated: activity.truncated,
-            records: [], otherMatches: [], possibleLinks: [], counterexamples: [] }
-        }
         const revision = generation(db)
         const graph = loadGraph(db, values.at && date(values.at).toISOString())
         const result = command === 'list' ? list(graph, values, limit)
@@ -161,6 +185,6 @@ try {
   const result = await main()
   console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2))
 } catch (error) {
-  console.error(error.message)
+  console.error(error instanceof Error ? error.message : String(error))
   process.exitCode = 1
 }

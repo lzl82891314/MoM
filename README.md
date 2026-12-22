@@ -37,7 +37,7 @@ node mom/scripts/setup.mjs install
 
 例如在一个会话中说“帮我设计批量调拨”。另一个会话查到“月末盘点慢在核对库存”并写入证据后，第一个会话再说“继续”，就能查到相关变化，评估两边能否一起改进。新项目从空库起步。明确纠正优先处理，中断的轮次交给后续任务补读。
 
-问“我刚才在测试什么”时，MoM 会查同项目的近期任务。另一个会话还在执行时，就能从本机可见的用户消息中找回测试要求。若任务中断或有最终答复，摘要会标明对应证据。[回看近期任务](mom/references/automation.md#回看近期任务)
+问“我刚才在测试什么，符合之前的要求吗”时，Agent 可以用 `mom activity list --since 3h` 找同项目的近期任务，用 `mom activity get --turn <ID>` 读当轮要求和回报，再用 `mom recall` 查原有约定。即使原话只描述了操作步骤，另一会话也能在任务结束前找到它。[回看近期任务](mom/references/automation.md#回看近期任务)
 
 `node mom/scripts/setup.mjs status` 查看注册情况。`node mom/scripts/setup.mjs remove` 移除自动接入。单轮可说“跳过记忆”。要查看或管理记忆，仍可直接使用 `$mom`。
 

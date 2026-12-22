@@ -8,7 +8,8 @@
 | --- | --- |
 | `status` | 查看仓库、工作区、项目数据目录、profile 路径、generation、同步位置和 automation 中的待提炼数与最近 Hook 时间 |
 | `context "目标和动作"` | 给出限长的本轮认知、适用性和上次检索以来的修订提示。在 Codex 线程内记住本轮线索，供短追问使用 |
-| `context "我刚才在做什么"` · `recall "我刚才在测试什么" --limit 5` | 在 `activity.tasks` 中回看同项目近期轮次的用户消息和回报。按原始时间判断，查询边界见[自动接入](automation.md#回看近期任务)。带 `--at` 或 `--work` 的 `recall` 走认知检索 |
+| `activity list --since 3h --limit 10` | 按用户消息时间列出本项目任务。可用 `--session ID` 或 `--other-sessions` 限定会话，用 `--workspace 目录名` 限定工作区。返回 `tasks`、`unavailable` 和 `truncated` |
+| `activity get --turn ID` | 按轮次查用户要求、所有追加要求、最近进度、最终答复和中断时间。可加 `--session ID` 精确定位。[证据范围](automation.md#回看近期任务) |
 | `inbox --limit 3` | 补读本项目待提炼的轮次。按[自动接入](automation.md)使用返回的 token 和 base 确认这一批 |
 | `list --kind problem --offset 0 --limit 30` | 查问题和已有工作标签。省略 kind 可查全部 |
 | `recall "新功能或工单" --work "核对数量" --work "读取库存"` | 关键词找入口，按图展开并给出其他相同工作标签的候选。标签使用已有的动宾短语，可重复传入。`counterexamples` 补充匹配关键词或动作、尚未在路径中出现的反例 |
@@ -17,6 +18,8 @@
 | `revisions <id>` | 查看该结论的历史版本和修改理由 |
 | `graph` | 在项目数据目录生成可直接打开的 `graph.html`，返回路径、收录版本、认知和关系总数 |
 | `list / recall / experience / trace / impact / graph` 加 `--at 2026-01-01T00:00:00Z` | 只读截至该收录时刻的修订。版本适用性仍按当前 checkout 计算。历史回放还需用当时的产品版本和当时可见的来源 |
+
+`activity list` 默认近 24 小时，最多 10 条。`--since` 支持正整数加 `m`、`h`、`d` 或日期及 ISO 时间。`--other-sessions` 需要 `CODEX_THREAD_ID`。两个活动接口都可用 `--before` 指定截止时间，含起点、排除终点。相对时间从截止时刻向前计算。回放历史时两次查询传相同的截止时间，详情从该轮首条消息开始读取。`context` 和 `recall` 始终查工程认知。
 
 `assessment` 的 `current` 只表示已记录的版本和前提检查可通过，仍要核对具体场景。`check-version`、`check-premises`、`review`、`conflict` 标明需要核实的地方。`rejected` 和 `retired` 保留历史，不作默认检索入口。推演时根据边的类型区分明确依赖、例外、冲突和假设。
 

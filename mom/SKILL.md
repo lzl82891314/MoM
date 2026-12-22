@@ -9,11 +9,13 @@ description: "按工程恢复跨会话决策，发现跨模块联动，推演重
 
 ## 自动进入任务
 
-先按用户目标和上文确定实际工程。仅在工程匹配时使用 `[MoM:UserPromptSubmit]` 的摘要、修订和批次。其他情况用 `mom --repo <目标工程> context "目标和动作"`。使用 `mom status` 定位本地 `profile` 和进度。跳过记忆时遵循用户要求。只读阶段仅查阅。子代理把证据交回主会话。
+先按用户目标和上文确定实际工程。仅在工程匹配时使用 `[MoM:UserPromptSubmit]` 的摘要、修订和批次。需要恢复工程线索时用 `mom --repo <目标工程> context "目标和动作"`。使用 `mom status` 定位本地 `profile` 和进度。跳过记忆时遵循用户要求。只读阶段仅查阅。子代理把证据交回主会话。
 
 维护 MoM 自身时，包括“实现一下”这类承接上文的请求，先到目标 MoM 源码仓库读 `AGENTS.md`、`docs/design.md`。在该仓库运行 `node scripts/design-review.mjs "目标"`，设计时找出相关决定和可能被破坏的场景，评审时按真实差异用 `--check` 核对理由和证据。可用 `mom --repo <MoM 仓库> trace design/evolution` 补充本机讨论。业务工程调用本技能时沿用业务工程。跨工程任务的批次按[自动接入](references/automation.md)处理。
 
-问刚才做了什么、另一个 Agent 正在测什么时，先看 `activity.tasks`。缺少这个字段时，在目标工程用 `mom context "我刚才在做什么"` 查近期轮次。按消息时间、工作区和同轮补充说明用户要求，区分 Agent 回报和可核对的执行结果。多个任务符合时列出候选，证据不足时说明缺口。历史命中、分支名和文件改动无法证明当次操作。单纯回看任务跳过学习。
+由你结合上下文选择并组合[查询接口](references/commands.md)。回顾任务先用 `mom activity list --since 3h --limit 10`，按需要调整时间、会话和工作区。只看其他会话可加 `--other-sessions`。从候选中选出相关轮次，用 `mom activity get --turn <ID>` 核对原要求、同轮补充、进度、中断和答复。排除提问本身，区分用户目标、Agent 回报和实际验证结果。多个任务符合时列出候选，证据不足时说明缺口。单纯回看跳过学习。
+
+若还要判断做法是否符合约定，另用 `mom recall "对象和动作"` 查工程认知，再按需用 `trace`、`impact`、`experience` 核对。工程摘要中的相似案例、分支名和文件改动无法证明当次操作。
 
 待提炼数量 `pending` 大于零时，按[自动接入](references/automation.md)在可写工程任务中用 `mom inbox` 补读一批，确认后重查变化。当前任务结束前用 `mom learn --batch <本轮标识> --base <已核对版本>` 一次提交本轮新增证据。已经核对且无增量时用 `[]` 确认批次。无批次时按下方规则写入增量。中途写入、领域技能和历史批次遵守同一套版本检查。
 

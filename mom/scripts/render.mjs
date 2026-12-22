@@ -60,6 +60,7 @@ export function refreshGraph(db, project) {
   try {
     renderGraph(db, project)
   } catch (error) {
-    console.error(`记忆已保存，图谱刷新失败。请重新执行 graph。${error.message}`)
+    const reason = error instanceof Error ? error.message : String(error)
+    console.error(`记忆已保存，图谱刷新失败。请重新执行 graph。${reason}`)
   }
 }

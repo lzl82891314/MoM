@@ -38,17 +38,21 @@ export function clean(value) {
     .trim()
 }
 
+export function plainText(value) {
+  return value.replace(/<\/?[\w:-]+[^>]*>/gu, '').replace(/\s+/g, ' ').trim()
+}
+
 function message(event) {
   const p = event.payload
   if (p.type === 'user_message') return { user: true, value: p.message }
-  if (p.type === 'agent_message' && p.phase !== 'commentary') return { value: p.message }
+  if (p.type === 'agent_message') return { value: p.message, progress: p.phase === 'commentary' }
   const item = p.item
   if (p.type !== 'item_completed' || !item) return null
   const user = item.type === 'UserMessage'
-  if (!user && (item.type !== 'AgentMessage' || item.phase !== 'final_answer')) return null
+  if (!user && (item.type !== 'AgentMessage' || !['final_answer', 'commentary'].includes(item.phase))) return null
   if (!Array.isArray(item.content)) return null
   const value = item.content.filter(c => c.type === 'text' || c.type === 'Text').map(c => c.text).join('\n')
-  return { user, value, id: item.id }
+  return { user, value, id: item.id, progress: !user && item.phase === 'commentary' }
 }
 
 function belongs(meta, project) {
@@ -59,20 +63,19 @@ function belongs(meta, project) {
   return remote ? remote === project.id : localPath(meta.cwd) === localPath(project.folder)
 }
 
-async function parse(file, project, deadline = Infinity) {
+async function parse(file, project, includeProgress = false) {
   const output = new PassThrough()
-  const streams = [createReadStream(file)]
-  if (file.endsWith('.zst')) streams.push(createZstdDecompress())
-  const done = pipeline(...streams, output).catch(error => error)
+  const input = createReadStream(file)
+  const stream = file.endsWith('.zst') ? pipeline(input, createZstdDecompress(), output) : pipeline(input, output)
+  const done = stream.catch(error => error)
   const reader = createInterface({ input: output, crlfDelay: Infinity })
   const rows = []
-  const interrupted = new Set()
+  const interrupted = new Map()
   let meta
   let lineNumber = 0
   let invalid = 0
   try {
     for await (const line of reader) {
-      if (deadline !== Infinity && Date.now() >= deadline) throw new Error('读取近期会话超时。')
       lineNumber++
       const header = line.slice(0, 480)
       if (!meta) {
@@ -89,10 +92,11 @@ async function parse(file, project, deadline = Infinity) {
       const p = event.payload
       if (event.type !== 'event_msg' || !p || (p.thread_id && p.thread_id !== meta.id)) continue
       if (p.type === 'turn_aborted') {
-        interrupted.add(p.turn_id)
+        interrupted.set(p.turn_id, Date.parse(event.timestamp))
         continue
       }
       const msg = message(event)
+      if (msg?.progress && !includeProgress) continue
       if (typeof msg?.value !== 'string' || !Number.isFinite(Date.parse(event.timestamp))) continue
       const value = clean(msg.value)
       if (!value || /^# AGENTS\.md instructions|^<subagent_notification>|^\[MoM:finish\]/.test(value)) continue
@@ -102,7 +106,7 @@ async function parse(file, project, deadline = Infinity) {
         continue
       }
       const id = digest(JSON.stringify([msg.id ?? time, !!msg.user, value]))
-      rows.push({ id, time, user: !!msg.user, value, line: lineNumber, turn: p.turn_id })
+      rows.push({ id, time, user: !!msg.user, progress: msg.progress, value, line: lineNumber, turn: p.turn_id })
     }
     const error = await done
     if (error) throw error
@@ -115,7 +119,7 @@ async function parse(file, project, deadline = Infinity) {
   }
 }
 
-export function excerpt(row, length) {
+function excerpt(row, length) {
   if (!row) return undefined
   const text = row.value.length <= length ? row.value :
     row.value.slice(0, Math.ceil(length * 0.65)) + ' … ' + row.value.slice(-Math.floor(length * 0.35))
@@ -150,7 +154,7 @@ function material(meta, key, pair, includeAnswer) {
 }
 
 // A thread can span several rollouts. Acknowledged turns no longer hold a path.
-function turnReader(project, deadline = Infinity) {
+function turnReader(project, includeProgress = false) {
   const root = process.env.CODEX_HOME || join(homedir(), '.codex')
   const folders = ['sessions', 'archived_sessions'].map(name => join(root, name))
   const loaded = new Map()
@@ -166,10 +170,7 @@ function turnReader(project, deadline = Infinity) {
   return async row => {
     for (const file of candidates(row)) {
       const key = localPath(file)
-      if (!loaded.has(key)) {
-        if (Date.now() >= deadline) continue
-        loaded.set(key, await parse(file, project, deadline).catch(() => null))
-      }
+      if (!loaded.has(key)) loaded.set(key, await parse(file, project, includeProgress).catch(() => null))
       const source = loaded.get(key)
       if (source?.meta.id === row.session && source.rows.some(msg => msg.user && msg.turn === row.turn)) {
         return source
@@ -178,34 +179,70 @@ function turnReader(project, deadline = Infinity) {
   }
 }
 
-// Read only submitted turns. Looking at a task must never claim its learning batch.
-export async function recentTurns(db, project, session, turn, otherSessionsOnly) {
-  const now = Date.now()
-  const since = now - 24 * 60 * 60 * 1000
-  const read = turnReader(project, now + 3500)
-  const limit = 32
-  const rows = db.prepare('SELECT * FROM auto_turns WHERE started >= ? ORDER BY started DESC LIMIT ?')
-    .all(since, limit + 1)
-  const stillSubmitted = db.prepare('SELECT 1 FROM auto_turns WHERE ticket = ?')
-  const turns = []
+function requestExcerpt(row, length) {
+  const value = row.value.replace(/^# Files mentioned by the user:[\s\S]*?## My request:\s*/i, '')
+  return excerpt({ ...row, value: plainText(value) }, length)
+}
+
+// Opt-outs apply to the whole turn, including messages after a historical cutoff.
+function activityTask(db, row, source, { start, end, detail }) {
+  const messages = source.rows.filter(msg => msg.turn === row.turn)
+  const requests = messages.filter(msg => msg.user)
+  if (requests.some(msg => skipMemory.test(msg.value) || noLearning(msg.value))) return null
+  const visible = requests.filter(msg => msg.time >= start && msg.time < end)
+  if (!visible.length) return null
+  // A steering message or opt-out may have withdrawn the receipt during the file read.
+  if (!db.prepare('SELECT 1 FROM auto_turns WHERE ticket = ?').get(row.ticket)) return null
+
+  const last = visible.at(-1)
+  const replies = messages.filter(msg => !msg.user && msg.line > last.line && msg.time < end)
+  const aborted = source.interrupted.get(row.turn)
+  const length = detail ? 2000 : 200
+  const followUps = visible.slice(1)
+  return {
+    session: row.session, turn: row.turn, workspace: basename(source.meta.cwd), branch: source.meta.git?.branch,
+    updated: new Date(last.time).toISOString(), requestCount: visible.length,
+    request: requestExcerpt(visible[0], length),
+    followUps: (detail ? followUps : followUps.slice(-2)).map(msg => requestExcerpt(msg, length)),
+    progress: detail ? excerpt(replies.findLast(msg => msg.progress), 600) : undefined,
+    agentReply: excerpt(replies.findLast(msg => !msg.progress), detail ? 2000 : 180),
+    interrupted: aborted < end || undefined,
+    interruptedAt: aborted < end ? new Date(aborted) : undefined,
+  }
+}
+
+export async function listActivity(db, project, { start, end, limit, session, excludeSession, workspace }) {
+  const read = turnReader(project)
+  // The queue can reschedule a receipt. Filter and order by the original messages.
+  const rows = db.prepare('SELECT * FROM auto_turns WHERE started >= ? ORDER BY started DESC').all(start)
+  const tasks = []
   let unavailable = 0
-  for (const row of rows.slice(0, limit)) {
-    if (row.session === session && (otherSessionsOnly || row.turn === turn)) continue
+  for (const row of rows) {
+    if (row.session === excludeSession || (session !== undefined && row.session !== session)) continue
     const source = await read(row).catch(() => null)
     if (!source) {
       unavailable++
       continue
     }
-    const messages = source.rows.filter(msg => msg.turn === row.turn && msg.time <= now)
-    if (messages.some(msg => msg.user && noLearning(msg.value))) continue
-    const requests = pairs(messages, true).filter(pair => pair.question.time >= since)
-    // A concurrent opt-out or steering message may have withdrawn this receipt.
-    if (requests.length && stillSubmitted.get(row.ticket)) {
-      turns.push({ session: row.session, turn: row.turn, workspace: basename(source.meta.cwd), branch: source.meta.git?.branch,
-        interrupted: source.interrupted.has(row.turn), requests })
-    }
+    if (workspace !== undefined && basename(source.meta.cwd) !== workspace) continue
+    const task = activityTask(db, row, source, { start, end, detail: false })
+    if (task) tasks.push(task)
   }
-  return { turns, unavailable, truncated: rows.length > limit }
+  tasks.sort((a, b) => b.updated.localeCompare(a.updated))
+  return { from: new Date(start), before: new Date(end), tasks: tasks.slice(0, limit),
+    unavailable, truncated: tasks.length > limit }
+}
+
+export async function getActivity(db, project, { turn, session, end }) {
+  const rows = db.prepare('SELECT * FROM auto_turns WHERE turn = ? AND (? IS NULL OR session = ?)')
+    .all(turn, session ?? null, session ?? null)
+  if (rows.length > 1) throw new Error('同一轮次有多个来源，请指定 --session。')
+  const row = rows[0]
+  const read = turnReader(project, true)
+  const source = row && await read(row)
+  const task = source && activityTask(db, row, source, { start: -Infinity, end, detail: true })
+  if (!task) throw new Error('此项目在指定时间内没有该轮可读取的消息，请核对会话、轮次和来源。')
+  return task
 }
 
 export async function inbox(db, project, limit) {

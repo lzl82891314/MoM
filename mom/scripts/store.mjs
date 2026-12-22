@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { digest } from './project.mjs'
 
 export const format = 2
-export const version = '0.6.0'
+export const version = '0.6.1'
 
 export function storeFormat(db) {
   return db.prepare('PRAGMA user_version').get().user_version
@@ -118,6 +118,12 @@ export function applyBatch(db, token, input, base, save) {
       }
     }
     const saved = save(expected)
+    // A later prompt or explicit context selection wins over a late acknowledgement.
+    if (work?.pendingFocus) {
+      const { session, seen, entries } = work.pendingFocus
+      db.prepare('UPDATE auto_sessions SET generation = ?, focus = ? WHERE session = ? AND seen = ?')
+        .run(work.base, JSON.stringify(entries), session, seen)
+    }
     if (work?.track) db.prepare('INSERT OR REPLACE INTO cursors VALUES (?,?)').run(work.track, work.after)
     if (batch) db.prepare('UPDATE batches SET result = ? WHERE token = ?').run(fingerprint, token)
     return { saved, generation: generation(db), batch: token, processed: work?.events?.length }
