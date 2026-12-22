@@ -5,17 +5,20 @@ const links = snapshot.links
 const kinds = {
   principle: '原则', policy: '策略', workflow: '流程', problem: '问题', capability: '能力',
   decision: '决策', hypothesis: '假设', case: '案例', artifact: '产物', preference: '偏好', lesson: '经验',
+  run: '运行', recipe: '操作流程', skill: '执行能力', fix: '修复经验', feedback: '反馈',
 }
 const levels = { user: '开发者说明', observed: '直接证据', reported: '转述', inferred: '推断' }
 const states = { active: '生效', open: '开放', review: '待审阅', rejected: '已否定', retired: '已停用' }
 const assessments = {
   current: '适用', review: '待核实', conflict: '有冲突', 'check-version': '核对版本',
   'check-premises': '核对前提', rejected: '已否定', retired: '已停用', cycle: '循环引用',
+  candidate: '候选', 'check-runtime': '核对环境', recorded: '已记录',
 }
 const types = {
   needs: '需要', depends: '依赖', provides: '提供', consumes: '使用', produces: '生成',
   derived: '源自', supports: '支持', conflicts: '冲突', exception: '例外', candidate: '候选',
   constrains: '约束', alternative: '替代', related: '相关',
+  verifies: '验证', rates: '评价', evidence: '取证于',
 }
 const scopes = { direct: '直接关联', trace: '追溯依据', impact: '影响范围' }
 const incident = new Map(snapshot.nodes.map(node => [node.id, []]))
@@ -40,7 +43,7 @@ function tentative(link) {
 function inspect(node) {
   const related = incident.get(node.id)
   const flags = []
-  if (!inactive(node) && node.assessment !== 'current') flags.push(assessments[node.assessment])
+  if (!inactive(node) && !['current', 'recorded'].includes(node.assessment)) flags.push(assessments[node.assessment])
   if (node.hasUpdatedReference) flags.push('引用已更新')
   if (related.some(link => link.from === node.id && link.type === 'candidate')) flags.push('候选关系')
   return flags
@@ -51,6 +54,7 @@ for (const node of nodes.values()) {
   node.flags = inspect(node)
   node.topic = node.id.includes('/') ? node.id.split('/')[0] : ''
   node.keywords = [node.id, node.title, node.claim, node.why, node.scope, node.source, node.check,
+    JSON.stringify(node.run), JSON.stringify(node.procedure), node.rating,
     node.reason, ...node.work, levels[node.level], kinds[node.kind], ...incident.get(node.id).map(edge => edge.why),
   ].join(' ').toLowerCase()
 }
@@ -61,6 +65,8 @@ const filters = {
   updated: { label: '引用已更新', match: node => node.hasUpdatedReference },
   isolated: { label: '未连接', match: node => incident.get(node.id).length === 0 },
   archived: { label: '已停用或否定', match: inactive },
+  procedures: { label: '运行经验', match: node => node.procedure },
+  failures: { label: '实机失败', match: node => node.run?.mode === 'live' && node.run.result === 'failed' },
 }
 const state = { view: 'map', node: null, edge: null, tab: 'details', scope: null }
 
@@ -120,7 +126,8 @@ function button(label, click, name, symbol) {
 }
 
 function kindLabel(node) {
-  const icons = { policy: 'principle', preference: 'list', lesson: 'hypothesis' }
+  const icons = { policy: 'principle', preference: 'list', lesson: 'hypothesis',
+    recipe: 'workflow', run: 'time', skill: 'capability', fix: 'problem', feedback: 'case' }
   const label = el('span', 'kind ' + node.kind, kinds[node.kind])
   label.prepend(icon(icons[node.kind] ?? node.kind))
   return label

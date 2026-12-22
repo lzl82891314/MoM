@@ -111,17 +111,17 @@ footer .icon { width: 14px; height: 14px; }
 .kind .icon { background: color-mix(in srgb, currentColor 10%, white); padding: 5px; width: 27px; height: 27px; border-radius: 8px; }
 .principle { --tone: #08758f; }
 .policy { --tone: #159782; }
-.capability { --tone: #478427; }
-.case { --tone: #ba702d; }
+.capability, .skill { --tone: #478427; }
+.case, .feedback { --tone: #ba702d; }
 .lesson { --tone: #985787; }
-.problem { --tone: #ca4960; }
-.workflow { --tone: #8056cb; }
-.artifact { --tone: #138bd3; }
+.problem, .fix { --tone: #ca4960; }
+.workflow, .recipe { --tone: #8056cb; }
+.artifact, .run { --tone: #138bd3; }
 .hypothesis { --tone: #b15922; }
 .preference { --tone: #516381; }
 .status { gap: 6px; color: #ab6218; font-size: 12px; white-space: nowrap; }
 .status::before { content: ''; border-radius: 50%; height: 6px; width: 6px; background: currentColor; }
-.status.current { color: #52617a; }
+.status.current, .status.recorded { color: #52617a; }
 .status.current::before { background: #20aa78; }
 .status.retired, .status.rejected { color: #7a8497; }
 .status.conflict { color: #bc3346; }
@@ -204,7 +204,7 @@ h2 { font-size: 20px; line-height: 1.46; margin: 15px 0 5px; letter-spacing: -.3
 .scroll { flex: 1; padding: 20px 24px 0; color: #2e3b53; position: relative; }
 .field { margin-bottom: 20px; }
 h3 { color: var(--muted); font-size: 12px; font-weight: 500; margin: 0 0 5px; }
-.field p { white-space: pre-wrap; font-size: 14px; margin: 0; line-height: 1.8; }
+.field p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; margin: 0; line-height: 1.8; }
 .field .condition { background: #f5f7fb; padding: 8px 10px; border-radius: 7px; margin: 6px 0; font: 12px/1.7 var(--mono); }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 18px; }
 .tags button { padding: 3px 9px; color: #4b6089; background: #f0f4fb; font-size: 12px; white-space: normal; max-width: 100%; overflow-wrap: anywhere; }

@@ -1,8 +1,8 @@
 import { parseArgs } from 'node:util'
 import { readFileSync } from 'node:fs'
 import { projectAt } from './project.mjs'
-import { applyBatch, exportJournal, format, generation, loadGraph, openStore, readJournal,
-  snapshot, unpack, version } from './store.mjs'
+import { applyBatch, exportJournal, generation, loadGraph, openStore, readJournal,
+  snapshot, storeFormat, unpack, upgrade, version } from './store.mjs'
 import { importJournal, saveRecords } from './records.mjs'
 import { search } from './graph.mjs'
 import { renderGraph, refreshGraph } from './render.mjs'
@@ -16,12 +16,14 @@ const help = `MoM ${version} · Node.js 22.19+ · 全局选项 --repo <工作区
   inbox [--limit n]                 读取自动收集的待提炼对话批次
   list [--kind 类型] [--offset n]    列出认知和常用的工作标签
   recall <目标> [--work 动作]        检索上下文和跨模块联动候选，可重复 --work
+  experience <关键词或ID> [--kind recipe|skill|fix] [--file 运行条件.json]  查经验和反例，--file - 读标准输入
   trace <id> | impact <id>          追溯依据或反查下游影响，--depth n
   revisions <id>                    查看历次修订
   graph [--at ISO时间]               生成本项目的离线交互图谱与审计清单
   sync [--ref 引用] [--prefix 目录]   Git 变更或基线分批阅读，--overview 看概况，--watch 从现在开始
   sessions [--months 1|2]           Codex 回溯，--from 日期 --before 日期 --overview，--projects 枚举项目
   learn [--file 路径] [--batch 标识] [--base 版本]  写入 JSON 数组，默认从标准输入读取
+  upgrade                           备份当前项目的旧库并启用运行与经验记录
   backup | export <文件> | import <文件>
   查询支持 --limit n，认知查询支持 --at ISO时间。详见 references/commands.md。`
 
@@ -56,12 +58,12 @@ function windowFor(options) {
 }
 
 function readInput(file) {
-  const input = readFileSync(file || 0, 'utf8').replace(/^\uFEFF/, '')
-  try { return JSON.parse(input) } catch { throw new Error('请提供有效的 UTF-8 JSON 数组。') }
+  const input = readFileSync(file && file !== '-' ? file : 0, 'utf8').replace(/^\uFEFF/, '')
+  try { return JSON.parse(input) } catch { throw new Error('请提供有效的 UTF-8 JSON。') }
 }
 
 function status(db, project) {
-  return { version, format, generation: generation(db), ...project, automation: automationStatus(db),
+  return { version, format: storeFormat(db), generation: generation(db), ...project, automation: automationStatus(db),
     records: db.prepare("SELECT json_extract(content,'$.state') AS state, COUNT(*) AS count FROM current GROUP BY state").all(),
     historyProcessed: db.prepare('SELECT COUNT(*) AS count FROM processed').get().count,
     scans: db.prepare('SELECT * FROM cursors').all().map(row => ({
@@ -84,6 +86,7 @@ const allowed = {
   trace: ['depth', 'limit', 'at'], impact: ['depth', 'limit', 'at'], revisions: [], graph: ['at'],
   sessions: ['months', 'from', 'before', 'limit', 'overview', 'directory', 'projects'],
   sync: ['ref', 'prefix', 'limit', 'overview', 'watch', 'realign'],
+  experience: ['file', 'kind', 'limit', 'at'], upgrade: [],
   learn: ['file', 'batch', 'base'], backup: [], export: [], import: [],
 }
 
@@ -98,7 +101,7 @@ async function main() {
   })
   if (values.help || !command || command === 'help') return help
   if (!Object.hasOwn(allowed, command)) throw new Error(help)
-  const takesArg = ['trace', 'impact', 'recall', 'revisions', 'export', 'import', 'context'].includes(command)
+  const takesArg = ['trace', 'impact', 'recall', 'revisions', 'export', 'import', 'context', 'experience'].includes(command)
   if (rest.length || (takesArg ? !arg?.trim() : arg !== undefined)) throw new Error(help)
   for (const key of Object.keys(values)) {
     if (key === 'repo' || (key === 'work' && !values.work.length)) continue
@@ -124,10 +127,11 @@ async function main() {
         const items = readInput(values.file)
         if (!Array.isArray(items) || (!items.length && !values.batch)) throw new Error('需要记录数组，空数组仅适用于确认批次。')
         const base = integer(values.base, undefined, 0, Number.MAX_SAFE_INTEGER)
-        const result = applyBatch(db, values.batch, items, base, () => saveRecords(db, items))
+        const result = applyBatch(db, values.batch, items, base, expected => saveRecords(db, items, expected))
         if (result.saved?.length) refreshGraph(db, project)
         return result
       }
+      case 'upgrade': return await upgrade(db, project)
       case 'backup': return await snapshot(db, project)
       case 'export': return exportJournal(db, project, arg)
       case 'import': {
@@ -145,7 +149,8 @@ async function main() {
         const revision = generation(db)
         const graph = loadGraph(db, values.at && date(values.at).toISOString())
         const result = command === 'list' ? list(graph, values, limit)
-          : search(graph, project, command, arg, { work: values.work, limit, depth })
+          : search(graph, project, command, arg, { work: values.work, limit, depth, kind: values.kind,
+            context: values.file === undefined ? undefined : readInput(values.file) })
         return { generation: revision, ...result }
       }
     }

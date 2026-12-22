@@ -1,10 +1,14 @@
 import { DatabaseSync, backup } from 'node:sqlite'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest } from './project.mjs'
 
-export const format = 1
-export const version = '0.5.1'
+export const format = 2
+export const version = '0.6.0'
+
+export function storeFormat(db) {
+  return db.prepare('PRAGMA user_version').get().user_version
+}
 
 export function transaction(db, operation) {
   db.exec('BEGIN IMMEDIATE')
@@ -22,7 +26,7 @@ export function openStore(project, { hook = false } = {}) {
   mkdirSync(project.data, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(project.data, 'memory.sqlite'))
   db.exec(hook ? 'PRAGMA busy_timeout = 500' : 'PRAGMA busy_timeout = 10000')
-  const schema = db.prepare('PRAGMA user_version').get().user_version
+  const schema = storeFormat(db)
   if (schema > format) throw new Error('记忆库版本较新，请升级 MoM。')
   db.exec('PRAGMA journal_mode = WAL')
   if (!schema) transaction(db, () => db.exec(`
@@ -113,7 +117,7 @@ export function applyBatch(db, token, input, base, save) {
         if (!finish.run(ticket).changes) throw new Error('对话已由其他会话处理，请重新读取待提炼批次。')
       }
     }
-    const saved = save()
+    const saved = save(expected)
     if (work?.track) db.prepare('INSERT OR REPLACE INTO cursors VALUES (?,?)').run(work.track, work.after)
     if (batch) db.prepare('UPDATE batches SET result = ? WHERE token = ?').run(fingerprint, token)
     return { saved, generation: generation(db), batch: token, processed: work?.events?.length }
@@ -126,12 +130,48 @@ export async function snapshot(db, project) {
   const path = join(folder, `${Date.now()}-${process.pid}.sqlite`)
   if (existsSync(path)) throw new Error('备份已存在。')
   await backup(db, path)
-  return { path, format }
+  return { path, format: storeFormat(db) }
+}
+
+// Format 2 adds record types to the JSON payload. No revision or cursor is rewritten.
+function enableRuntime(db) {
+  if (storeFormat(db) !== 1) throw new Error('请核对迁移前的记忆库格式。')
+  db.exec(`PRAGMA user_version = ${format}`)
+  if (storeFormat(db) !== format) throw new Error('记忆库格式更新失败。')
+}
+
+function checkUpgrade(path) {
+  const temp = path + '.migrating'
+  copyFileSync(path, temp, constants.COPYFILE_EXCL)
+  let copy
+  try {
+    copy = new DatabaseSync(temp)
+    transaction(copy, () => enableRuntime(copy))
+    if (copy.prepare('PRAGMA quick_check').get().quick_check !== 'ok') throw new Error('升级副本未通过完整性检查。')
+    return generation(copy)
+  } finally {
+    copy?.close()
+    rmSync(temp)
+  }
+}
+
+// A concurrent write during the backup invalidates the migration, not the backup.
+export async function upgrade(db, project) {
+  if (storeFormat(db) === format) return { format, changed: false }
+  const dataVersion = () => db.prepare('PRAGMA data_version').get().data_version
+  const before = dataVersion()
+  const backup = await snapshot(db, project)
+  const checked = checkUpgrade(backup.path)
+  return transaction(db, () => {
+    if (dataVersion() !== before || generation(db) !== checked) throw new Error('备份期间有其他写入，请重新执行 upgrade。')
+    enableRuntime(db)
+    return { format, changed: true, backup }
+  })
 }
 
 export function exportJournal(db, project, path) {
   const rows = db.prepare('SELECT id,rev,recorded,content FROM revisions ORDER BY seq').all()
-  const lines = [{ format, project: project.id, count: rows.length }, ...rows.map(unpack)]
+  const lines = [{ format: storeFormat(db), project: project.id, count: rows.length }, ...rows.map(unpack)]
   writeFileSync(path, lines.map(entry => JSON.stringify(entry)).join('\n') + '\n', { flag: 'wx', mode: 0o600 })
   return { path, revisions: rows.length }
 }
@@ -141,8 +181,8 @@ export function readJournal(project, path) {
   const [header, ...rows] = lines.map((line, index) => {
     try { return JSON.parse(line) } catch { throw new Error(`导出文件第 ${index + 1} 行格式无效。`) }
   })
-  if (header?.format !== format || header.project !== project.id || header.count !== rows.length) {
+  if (![1, format].includes(header?.format) || header.project !== project.id || header.count !== rows.length) {
     throw new Error('导出文件的格式、所属项目或条数不匹配。')
   }
-  return rows
+  return { format: header.format, rows }
 }

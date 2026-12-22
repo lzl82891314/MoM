@@ -91,6 +91,11 @@ export async function context(db, project, prompt, session, { remember = true, b
   for (const { node, assessment, reason } of hits) {
     const record = { id: node.id, rev: node.rev, reason, assessment, kind: node.kind, level: node.level,
       title: short(node.title, 64), scope: short(node.scope, 58), claim: short(node.claim, 150) }
+    if (node.run) {
+      record.run = { mode: node.run.mode, result: node.run.result, at: node.run.at,
+        version: short(node.run.target.productVersion, 40), executor: short(node.run.executor, 32) }
+    }
+    if (node.rating) record.rating = node.rating
     const length = JSON.stringify(record).length
     if (length > budget) break
     records.push(record)

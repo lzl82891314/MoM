@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { changeReview } from './change-review.mjs'
 import { context, pendingCount } from './context.mjs'
+import { runtimeKinds } from './experience.mjs'
 import { digest, projectAt } from './project.mjs'
 import { noLearning, skipMemory } from './sessions.mjs'
 import { generation, offer, openStore, transaction } from './store.mjs'
@@ -80,6 +81,10 @@ async function start(db, project, event) {
     lines.push('工程任务允许写入时先按 references/automation.md 用 mom inbox 补读一批，单独确认。版本变化后重查依据，带最新 --base 写本轮。')
   }
   lines.push('工程任务确定方案前核实反例、其他模块的相同工作和未解问题。需要详情用 mom recall/trace/impact。')
+  if (/实机|复测|重现|复现|验证|运行时|操作经验|\b(?:cdp|runtime|retest)\b/i.test(prompt) ||
+      data.records.some(item => runtimeKinds.has(item.kind))) {
+    lines.push('按 references/experience.md 用 mom experience 核对实际运行条件。由原任务决定执行权限。主会话按权限记录已核实的运行结果和证据引用。')
+  }
   lines.push(batch
     ? `工程任务允许写入时，收到纠正及时核对下游，答复前按 mom/SKILL.md 用 mom learn --batch ${batch} --base ${data.generation} 保存新证据。已核对且无增量的工程任务提交 [] 确认。其他对话跳过。`
     : '本轮按只读方式使用工程记忆。')

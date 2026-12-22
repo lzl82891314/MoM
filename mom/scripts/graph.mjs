@@ -1,4 +1,5 @@
 import { git } from './project.mjs'
+import { evaluateExperience, procedures, runtimeKinds, validateContext } from './experience.mjs'
 
 const inactive = new Set(['rejected', 'retired'])
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' })
@@ -25,11 +26,12 @@ function promptTerms(query, graph) {
   }
   for (const term of conversational) terms.delete(term)
   // Prefer distinguishing terms over a feature name shared by dozens of records.
-  const labels = [...graph.values()].map(node => [node.title, ...node.work].join(' ').toLowerCase())
+  const labels = [...graph.values()].filter(node => !runtimeKinds.has(node.kind))
+    .map(node => [node.title, ...node.work].join(' ').toLowerCase())
   const weights = new Map()
   for (const term of terms) {
     const count = labels.filter(label => label.includes(term)).length
-    weights.set(term, Math.log(1 + (1 + graph.size) / (count + 1)))
+    weights.set(term, Math.log(1 + (1 + labels.length) / (count + 1)))
   }
   return weights
 }
@@ -40,7 +42,12 @@ function ranked(graph, query, automatic = false) {
   for (const node of graph.values()) {
     if (!automatic && node.state === 'retired') continue
     const label = [node.title, node.id, ...node.work].join(' ').toLowerCase()
-    const description = [node.claim, node.why, node.scope].join(' ').toLowerCase()
+    const details = [node.claim, node.why, node.scope]
+    if (node.procedure) details.push(node.check, node.procedure.symptom, node.procedure.executor,
+      ...node.procedure.steps, ...(node.procedure.inputs ?? []))
+    if (node.run) details.push(node.run.intent, node.run.executor, node.run.target.productVersion,
+      ...node.run.preconditions, ...node.run.expected, ...node.run.observed, ...node.run.steps)
+    const description = details.join(' ').toLowerCase()
     const source = node.source.toLowerCase()
     let score = node.id === query || (automatic && terms.has(node.id.toLowerCase())) ? 100 : 0
     for (const [term, weight] of terms) {
@@ -57,7 +64,7 @@ function ranked(graph, query, automatic = false) {
 // previous hit must be visible even though it is no longer a normal search root.
 export function automaticRecall(graph, project, query, focus, changes) {
   const edges = edgesOf(graph)
-  const check = assessment(graph, project, edges)
+  const { check } = assessment(graph, project, edges)
   const result = new Map()
   function add(node, reason) {
     if (!node || result.size >= 12 || result.has(node.id)) return
@@ -65,7 +72,7 @@ export function automaticRecall(graph, project, query, focus, changes) {
   }
   const prior = focus.map(([id]) => graph.get(id)).filter(Boolean)
   const matches = ranked(graph, query, true)
-  const hits = matches.filter(match => !inactive.has(match.node.state)).slice(0, 3).map(match => match.node)
+  const hits = rootsFor(matches, 3)
   const roots = hits.length ? hits : prior.slice(0, 5)
   const relevant = new Set([...prior, ...roots].flatMap(node => [node.id, ...edges.get(node.id).map(edge => edge.to)]))
   const work = new Set(roots.flatMap(node => node.work))
@@ -74,6 +81,11 @@ export function automaticRecall(graph, project, query, focus, changes) {
   const revised = focus.filter(([id, rev]) => graph.get(id)?.rev !== rev)
   add(hits[0], revised.some(([id]) => id === hits[0]?.id) ? '先前引用已修订' : '本轮命中')
   for (const [id] of revised) add(graph.get(id), '先前引用已修订')
+  const updates = new Set(updated.map(item => item.id))
+  const affected = prior.find(node => node.procedure && edges.get(node.id).some(edge => updates.has(edge.to)))
+  if (affected) add(affected, '运行依据已更新')
+  const concern = updated.find(node => node.run?.result === 'failed' || ['wrong', 'outdated'].includes(node.rating))
+  if (concern) add(concern, '核对运行反例')
   for (const node of updated.slice(0, 2)) add(node, '共享库更新')
   for (const node of roots) {
     const reason = hits.length ? '本轮命中' : '上轮线索'
@@ -132,7 +144,7 @@ function edgesOf(graph) {
 
 // Evaluate each alternative separately. A changed basis requires another look,
 // even if its replacement currently has the same title or confidence.
-function assessment(graph, project, edges) {
+function assessment(graph, project, edges, context) {
   const ancestry = new Map()
   function included(commit) {
     if (!commit) return false
@@ -144,6 +156,14 @@ function assessment(graph, project, edges) {
     return ancestry.get(commit)
   }
   const known = new Map()
+  const evaluations = new Map()
+  function evaluate(node, path) {
+    if (!evaluations.has(node.id)) {
+      const eligible = item => check(item, path) === 'recorded'
+      evaluations.set(node.id, evaluateExperience(node, graph, edges.get(node.id), eligible, context))
+    }
+    return evaluations.get(node.id)
+  }
   function check(node, path = new Set()) {
     if (known.has(node.id)) return known.get(node.id)
     if (path.has(node.id)) return 'cycle'
@@ -157,17 +177,26 @@ function assessment(graph, project, edges) {
     const required = node.links.filter(edge => ['depends', 'derived'].includes(edge.type))
     const ok = required.every(edge => valid(edge.to)) &&
       (!node.needs.length || node.needs.some(group => group.every(valid)))
+    let result = ok ? 'current' : 'check-premises'
+    // Historical observations can validate a procedure but cannot satisfy general premises.
+    if (ok && (node.run || node.rating)) result = 'recorded'
+    if (ok && node.procedure) result = evaluate(node, path).status
     path.delete(node.id)
-    if (ok) known.set(node.id, 'current')
-    return ok ? 'current' : 'check-premises'
+    if (result === 'current' || result === 'recorded') known.set(node.id, result)
+    return result
   }
-  return node => check(node)
+  function describe(node) {
+    const result = { assessment: check(node) }
+    if (node.procedure) result.experience = evaluate(node, new Set([node.id])).experience
+    return result
+  }
+  return { check, describe }
 }
 
 function follow(edge, mode) {
   if (mode === 'recall') return true
   if (['candidate', 'conflicts', 'exception', 'alternative', 'constrains'].includes(edge.type)) return true
-  const forward = ['produces', 'provides', 'supports'].includes(edge.type)
+  const forward = ['produces', 'provides', 'supports', 'verifies', 'rates'].includes(edge.type)
   if (edge.type === 'related') return false
   return mode === 'impact' ? Boolean(edge.reverse) !== forward : Boolean(edge.reverse) === forward
 }
@@ -175,13 +204,13 @@ function follow(edge, mode) {
 // Preserve each stored edge once. Reachability uses the same directions as trace and impact.
 export function auditGraph(graph, project) {
   const edges = edgesOf(graph)
-  const check = assessment(graph, project, edges)
+  const { describe } = assessment(graph, project, edges)
   const nodes = []
   const links = []
   for (const node of graph.values()) {
     const incident = edges.get(node.id)
     const targets = mode => incident.filter(edge => follow(edge, mode)).map(edge => edge.to)
-    nodes.push({ ...node, assessment: check(node), trace: targets('trace'), impact: targets('impact') })
+    nodes.push({ ...node, ...describe(node), trace: targets('trace'), impact: targets('impact') })
     for (const edge of incident) {
       if (!edge.reverse) links.push({ from: node.id, ...edge })
     }
@@ -189,7 +218,7 @@ export function auditGraph(graph, project) {
   return { nodes, links }
 }
 
-function walk(graph, edges, roots, mode, depth, limit, check) {
+function walk(graph, edges, roots, mode, depth, limit, describe) {
   const queue = roots.map(id => ({ id, path: [] }))
   const seen = new Set(roots)
   const records = []
@@ -197,8 +226,11 @@ function walk(graph, edges, roots, mode, depth, limit, check) {
   for (const { id, path } of queue) {
     const node = graph.get(id)
     const adjacent = edges.get(id)
-    records.push({ ...node, assessment: check(node), path })
-    for (const edge of adjacent) {
+    records.push({ ...node, ...describe(node), path })
+    // Leave room for decisions, consumers and counterexamples ahead of repeated reports.
+    const report = edge => Boolean(graph.get(edge.to).run || graph.get(edge.to).rating)
+    const ordered = mode === 'recall' ? adjacent.toSorted((a, b) => Number(report(a)) - Number(report(b))) : adjacent
+    for (const edge of ordered) {
       if (!follow(edge, mode) || seen.has(edge.to)) continue
       if (queue.length >= limit || path.length >= depth) {
         truncated = true
@@ -217,7 +249,7 @@ function connections(graph, work, roots, check, limit, rejected) {
   const candidates = []
   const counterexamples = []
   for (const node of graph.values()) {
-    if (roots.includes(node.id) || node.state === 'retired') continue
+    if (roots.includes(node.id) || node.state === 'retired' || node.run || node.rating) continue
     const overlap = node.work.filter(value => activities.has(value.toLowerCase()))
     if (node.state === 'rejected') {
       if (overlap.length || rejected.has(node.id)) counterexamples.push(node)
@@ -233,19 +265,75 @@ function connections(graph, work, roots, check, limit, rejected) {
   return { possibleLinks: candidates.slice(0, limit), counterexamples: counterexamples.slice(0, limit) }
 }
 
-export function search(graph, project, mode, query, { work, depth, limit }) {
+// Reserve normal search slots for decisions and unresolved problems even after many runs.
+function rootsFor(matches, limit) {
+  const selected = []
+  let observation = false
+  let procedure = false
+  for (const { node } of matches) {
+    if (inactive.has(node.state)) continue
+    if (node.procedure) {
+      if (procedure) continue
+      procedure = true
+    } else if (node.run || node.rating) {
+      if (observation) continue
+      observation = true
+    }
+    selected.push(node)
+    if (selected.length === limit) break
+  }
+  return selected
+}
+
+function searchExperience(graph, edges, query, kind, limit, { check, describe }) {
+  if (kind && !procedures.has(kind)) throw new Error('经验类型可用 recipe、skill 或 fix。')
+  const hits = ranked(graph, query)
+  const scores = new Map(hits.map(({ node, score }) => [node.id, score]))
+  const matches = []
+  for (const node of graph.values()) {
+    if (!node.procedure || inactive.has(node.state) || (kind && node.kind !== kind)) continue
+    let score = scores.get(node.id) ?? 0
+    for (const edge of edges.get(node.id)) {
+      if (graph.get(edge.to).run && ['verifies', 'evidence', 'consumes'].includes(edge.type)) {
+        score = Math.max(score, scores.get(edge.to) ?? 0)
+      }
+    }
+    if (score) matches.push({ score, record: { ...node, ...describe(node) } })
+  }
+  matches.sort((a, b) => Number(b.record.id === query) - Number(a.record.id === query) || b.score - a.score ||
+    Number(b.record.assessment === 'current') - Number(a.record.assessment === 'current'))
+
+  // Surface raw evidence even when nobody has written the first procedure yet.
+  const unlinkedPasses = []
+  if (!kind) {
+    for (const { node } of hits) {
+      const { id, rev, run } = node
+      if (run?.mode !== 'live' || run.result !== 'passed' || check(node) !== 'recorded') continue
+      const linked = edges.get(id).some(edge => ['evidence', 'verifies'].includes(edge.type) && graph.get(edge.to).procedure)
+      if (!linked) unlinkedPasses.push({ id, rev, intent: run.intent, at: run.at, target: run.target, executor: run.executor })
+      if (unlinkedPasses.length > limit) break
+    }
+  }
+  return { records: matches.slice(0, limit).map(match => match.record), unlinkedPasses: unlinkedPasses.slice(0, limit),
+    truncated: matches.length > limit || unlinkedPasses.length > limit }
+}
+
+export function search(graph, project, mode, query, { work, depth, limit, kind, context }) {
   const edges = edgesOf(graph)
-  const check = assessment(graph, project, edges)
+  if (context !== undefined) validateContext(context)
+  const evaluation = assessment(graph, project, edges, context)
+  if (mode === 'experience') return searchExperience(graph, edges, query, kind, limit, evaluation)
+  const { check, describe } = evaluation
   if (mode !== 'recall') {
     if (!graph.has(query)) throw new Error('没有这个 id，请先 recall 查找。')
-    return walk(graph, edges, [query], mode, depth, limit, check)
+    return walk(graph, edges, [query], mode, depth, limit, describe)
   }
   const rankedNodes = ranked(graph, query)
   const matches = rankedNodes.filter(m => m.node.state !== 'rejected')
   const rejected = new Set(rankedNodes.filter(m => m.node.state === 'rejected').map(m => m.node.id))
-  const roots = matches.slice(0, Math.min(4, limit)).map(result => result.node.id)
+  const roots = rootsFor(matches, Math.min(4, limit)).map(node => node.id)
   const activities = [...work, ...roots.flatMap(id => graph.get(id).work)]
-  const result = walk(graph, edges, roots, mode, depth, limit, check)
-  return { ...result, otherMatches: matches.slice(roots.length, roots.length + limit).map(m => m.node.id),
+  const result = walk(graph, edges, roots, mode, depth, limit, describe)
+  return { ...result, otherMatches: matches.filter(m => !roots.includes(m.node.id)).slice(0, limit).map(m => m.node.id),
     ...connections(graph, activities, result.records.map(row => row.id), check, limit, rejected) }
 }

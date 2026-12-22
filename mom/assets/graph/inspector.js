@@ -33,8 +33,43 @@ function conditions(parent, node) {
   parent.append(group)
 }
 
+function runtimeFacts(parent, { run, procedure, experience, rating }) {
+  if (run) {
+    const result = { passed: '通过', failed: '失败', blocked: '阻塞' }
+    field(parent, run.mode === 'live' ? '实机' : '模拟', result[run.result] + ' · ' + time(run.at))
+    field(parent, '操作目标', run.intent)
+    field(parent, '实际产物', [run.target.productVersion, run.target.branch, run.target.commit].filter(Boolean).join(' · '))
+    field(parent, '环境', Object.entries(run.environment).map(([k, v]) => k + ' · ' + v).join('\n'))
+    field(parent, '前提', run.preconditions.join('\n'))
+    field(parent, '预期', run.expected.join('\n'))
+    field(parent, '实际', run.observed.join('\n'))
+    field(parent, '证据位置', run.artifacts.join('\n'))
+  }
+  if (procedure || run) {
+    const { steps, executor, symptom, inputs } = procedure ?? run
+    field(parent, '执行者', executor)
+    field(parent, '故障现象', symptom)
+    field(parent, '输入', inputs?.join('\n'))
+    field(parent, '操作步骤', steps.map((step, i) => (i + 1) + '. ' + step).join('\n'))
+  }
+  for (const group of experience?.conditions ?? []) {
+    const counts = [group.passes.length + ' 条通过记录', group.failures.length + ' 次失败']
+    if (group.pair.length) counts.push('有两次独立通过')
+    if (group.concerns.length) counts.push('有反对反馈')
+    if (group.confirmed.length) counts.push('开发者确认')
+    if (!group.consistent) counts.push('预期不一致')
+    const environment = Object.entries(group.environment).map(([key, value]) => key + ' · ' + value)
+    field(parent, [group.executor, group.target.productVersion, group.target.branch].filter(Boolean).join(' · '),
+      [counts.join(' · '), group.target.commit, ...environment, ...group.preconditions].filter(Boolean).join('\n'))
+  }
+  field(parent, '待核对的反馈', experience?.concerns.join('\n'))
+  field(parent, '已修订或已撤回的依据', experience?.outdated.join('\n'))
+  if (rating) field(parent, '反馈', { confirmed: '明确确认', useful: '有用', wrong: '错误', outdated: '过时' }[rating])
+}
+
 function facts(parent, node) {
   field(parent, '认知内容', node.claim)
+  runtimeFacts(parent, node)
   field(parent, '判断理由', node.why)
   field(parent, '适用范围', node.scope)
   field(parent, '如何核实', node.check)
