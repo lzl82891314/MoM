@@ -8,7 +8,7 @@ MoM 是一个本地工程记忆 Skill。开发者描述目标，Agent 在确定�
 
 ```mermaid
 flowchart TB
-    history("工程材料<br/>Git 变更与历史会话")
+    history("工程材料<br/>Git 变更与会话")
     recent("近期活动<br/>任务目标与进度")
     runtime("领域技能或助手<br/>操作步骤与结果")
 
@@ -20,9 +20,9 @@ flowchart TB
 
     subgraph memory["本机项目库 · SQLite"]
         direction LR
-        knowledge("认知层<br/>原则与设计决策<br/>问题、约束与反例")
-        experience("经验层<br/>流程、能力与修复<br/>recipe · skill · fix")
-        evidence("运行证据<br/>运行记录与反馈<br/>run · feedback")
+        knowledge("认知层<br/>原则与设计决策<br/>业务流程与约束<br/>问题与反例")
+        experience("经验层<br/>流程 recipe<br/>能力 skill<br/>修复 fix")
+        evidence("运行证据<br/>运行记录 run<br/>条件与实际结果<br/>反馈 feedback")
         knowledge <-->|依赖与约束| experience
         experience <-->|验证与反馈| evidence
     end
@@ -30,8 +30,9 @@ flowchart TB
     memory --> lookup("工程上下文<br/>context · recall")
     memory --> paths("查依据与影响<br/>trace · impact")
     memory --> check("复核经验<br/>experience")
-    memory --> audit("离线图谱与审计<br/>graph")
+    memory --> audit("图谱与审计<br/>graph")
 
+    style memory fill:transparent,stroke:#94a3b8
     classDef knowledgeStyle fill:#e9efff,stroke:#365ed6,color:#193882
     classDef experienceStyle fill:#e0f6ed,stroke:#087d5b,color:#08513f
     classDef evidenceStyle fill:#fff0de,stroke:#b7580b,color:#803908
